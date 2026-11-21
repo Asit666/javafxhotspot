@@ -285,6 +285,70 @@ function Get-RequiredJavaFxPath {
     throw "JavaFX SDK was not found. Checked PATH_TO_FX location(s): $checkedPaths. Each SDK folder must contain javafx.controls.jar. Run install.ps1, then open a new terminal."
 }
 
+function Test-JavaFxSdkVersionMetadata {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $SdkPath,
+
+        [Parameter(Mandatory = $true)]
+        [string] $ExpectedVersion
+    )
+
+    $sdkRoot = Split-Path -Parent $SdkPath
+    $versionFile = Join-Path $sdkRoot 'javafx-version.txt'
+    if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) {
+        return [pscustomobject]@{
+            Matches = $true
+            Found = $null
+        }
+    }
+    $existingVersion = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+    [pscustomobject]@{
+        Matches = ($existingVersion -eq $ExpectedVersion)
+        Found = $existingVersion
+    }
+}
+
+function Get-JavaFxJarVersion {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $JarPath
+    )
+
+    if (-not (Test-Path -LiteralPath $JarPath -PathType Leaf)) {
+        return $null
+    }
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($JarPath)
+        try {
+            $manifest = $archive.Entries | Where-Object {
+                $_.FullName -ieq 'META-INF/MANIFEST.MF'
+            } | Select-Object -First 1
+            if (-not $manifest) {
+                return $null
+            }
+            $reader = New-Object System.IO.StreamReader($manifest.Open())
+            try {
+                $text = $reader.ReadToEnd()
+            } finally {
+                $reader.Dispose()
+            }
+            $match = [regex]::Match(
+                $text,
+                '(?im)^(?:Implementation-Version|Bundle-Version):\s*(?<version>\d+(?:\.\d+)+)')
+            if ($match.Success) {
+                return $match.Groups['version'].Value
+            }
+        } finally {
+            $archive.Dispose()
+        }
+    } catch {
+        return $null
+    }
+    $null
+}
+
 function Get-JavaFxSdkJars {
     param(
         [Parameter(Mandatory = $true)]

@@ -49,22 +49,34 @@ foreach ($directoryToCheck in @(
 Write-Host "Detected JDK $($jdk.Major) ($($jdk.Architecture))."
 Write-Host "Selected JavaFX $($release.version) (minimum JDK $($release.minimumJdk))."
 
+$backupSdkRoot = $null
 $invalidInstalledJars = @()
+$invalidInstalledLibraries = @()
 foreach ($jarName in $requiredSdkJars) {
    $jarPath = Join-Path $sdkLib $jarName
    $jar = Get-Item -LiteralPath $jarPath -ErrorAction SilentlyContinue
    if (-not $jar -or $jar.Length -le 0) {
        $invalidInstalledJars += $jarName
    }
+   elseif ($jarName -eq 'javafx.base.jar') {
+       $jarVersion = Get-JavaFxJarVersion -JarPath $jarPath
+       if ($jarVersion -and $jarVersion -ne $release.version) {
+           $invalidInstalledJars += "javafx.base.jar (expected JavaFX $($release.version), found $jarVersion)"
+       }
+   }
 }
 foreach ($libraryName in $requiredSdkNativeLibraries) {
     $libraryPath = Join-Path $sdkRoot ("bin\" + $libraryName)
     $library = Get-Item -LiteralPath $libraryPath -ErrorAction SilentlyContinue
     if (-not $library -or $library.Length -le 0) {
-        $invalidInstalledJars += $libraryName
+        $invalidInstalledLibraries += $libraryName
     }
 }
-if ($invalidInstalledJars.Count -gt 0) {
+$versionMetadata = Test-JavaFxSdkVersionMetadata -SdkPath $sdkLib -ExpectedVersion $release.version
+if (-not $versionMetadata.Matches) {
+    $invalidInstalledJars += "javafx-version.txt (expected $($release.version), found $($versionMetadata.Found))"
+}
+if ($invalidInstalledJars.Count -gt 0 -or $invalidInstalledLibraries.Count -gt 0) {
     $downloadBase = "https://download2.gluonhq.com/openjfx/$($release.version)"
     $archiveName = "openjfx-$($release.version)_windows-x64_bin-sdk.zip"
     $archiveUri = "$downloadBase/$archiveName"
@@ -113,6 +125,7 @@ if ($invalidInstalledJars.Count -gt 0) {
         $extractedLib = Join-Path $extractPath ("javafx-sdk-$($release.version)\lib")
         $extractedBin = Join-Path $extractPath ("javafx-sdk-$($release.version)\bin")
         $missingJars = @()
+        $missingLibraries = @()
         foreach ($jarName in $requiredSdkJars) {
             $jarPath = Join-Path $extractedLib $jarName
             $jar = Get-Item -LiteralPath $jarPath -ErrorAction SilentlyContinue
@@ -124,11 +137,18 @@ if ($invalidInstalledJars.Count -gt 0) {
             $libraryPath = Join-Path $extractedBin $libraryName
             $library = Get-Item -LiteralPath $libraryPath -ErrorAction SilentlyContinue
             if (-not $library -or $library.Length -le 0) {
-                $missingJars += $libraryName
+                $missingLibraries += $libraryName
             }
         }
-        if ($missingJars.Count -gt 0) {
-            throw "The downloaded archive did not contain valid required JavaFX JAR(s): $($missingJars -join ', ')."
+        if ($missingJars.Count -gt 0 -or $missingLibraries.Count -gt 0) {
+            $missingDetails = @()
+            if ($missingJars.Count -gt 0) {
+                $missingDetails += "missing or empty JAR(s): $($missingJars -join ', ')"
+            }
+            if ($missingLibraries.Count -gt 0) {
+                $missingDetails += "missing or empty DLL(s): $($missingLibraries -join ', ')"
+            }
+            throw "The downloaded archive did not contain valid required JavaFX files. $($missingDetails -join '; ')."
         }
 
         New-Item -ItemType Directory -Path (Split-Path -Parent $sdkRoot) -Force | Out-Null
@@ -157,13 +177,6 @@ if ($invalidInstalledJars.Count -gt 0) {
             }
             throw "Could not install the verified JavaFX SDK at '$sdkRoot'. The previous SDK was restored when available. $installError"
         }
-        if ($backupSdkRoot -and (Test-Path -LiteralPath $backupSdkRoot)) {
-            try {
-                Remove-Item -LiteralPath $backupSdkRoot -Recurse -Force
-            } catch {
-                Write-Warning "JavaFX installed successfully, but the previous SDK backup could not be removed at '$backupSdkRoot'. You can delete that backup after closing programs using it. $($_.Exception.Message)"
-            }
-        }
     } finally {
         if (Test-Path -LiteralPath $tempRoot) {
             try {
@@ -175,6 +188,12 @@ if ($invalidInstalledJars.Count -gt 0) {
     }
 }
 
+$previousUserFxPath = [Environment]::GetEnvironmentVariable('PATH_TO_FX', 'User')
+$previousUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$previousProcessFxPath = $env:PATH_TO_FX
+$previousProcessPath = $env:PATH
+
+try {
 New-Item -ItemType Directory -Path $bin -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $installRoot 'scripts') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'bin\javafxc.cmd') -Destination $bin -Force
@@ -236,6 +255,30 @@ $processEntries = @($env:PATH -split ';' | Where-Object {
 $env:PATH = $bin + ';' + ($processEntries -join ';')
 if (-not (Publish-EnvironmentChange)) {
     Write-Warning 'Windows did not notify open applications about the PATH update. Open a new terminal or refresh PATH manually.'
+}
+if ($backupSdkRoot -and (Test-Path -LiteralPath $backupSdkRoot)) {
+    try {
+        Remove-Item -LiteralPath $backupSdkRoot -Recurse -Force -ErrorAction Stop
+    } catch {
+        Write-Warning "JavaFX installed successfully, but the previous SDK backup could not be removed at '$backupSdkRoot'. You can delete that backup after closing programs using it. $($_.Exception.Message)"
+    }
+}
+} catch {
+    [Environment]::SetEnvironmentVariable('PATH_TO_FX', $previousUserFxPath, 'User')
+    [Environment]::SetEnvironmentVariable('Path', $previousUserPath, 'User')
+    $env:PATH_TO_FX = $previousProcessFxPath
+    $env:PATH = $previousProcessPath
+    if ($backupSdkRoot -and (Test-Path -LiteralPath $backupSdkRoot)) {
+        try {
+            if (Test-Path -LiteralPath $sdkRoot) {
+                Remove-Item -LiteralPath $sdkRoot -Recurse -Force
+            }
+            Move-Item -LiteralPath $backupSdkRoot -Destination $sdkRoot
+        } catch {
+            throw "JavaFX Hotspot installation failed and automatic SDK restoration failed. Previous SDK remains at '$backupSdkRoot'. $($_.Exception.Message)"
+        }
+    }
+    throw
 }
 
 Write-Host ''

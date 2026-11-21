@@ -855,6 +855,7 @@ try {
 $nativeAccessModules = ''
 try {
     $setupJdk = Get-CurrentJdk
+    Assert-JavaFxMatchesJdk -JdkMajor $setupJdk.Major -SdkPath $sdk
     if ($setupJdk.Major -ge 24) {
         $nativeAccessNames = [System.Collections.Generic.List[string]]::new()
         $nativeAccessNames.Add('javafx.graphics')
@@ -869,6 +870,11 @@ try {
         }
     }
 } catch {
+    if ($_.Exception.Message -like 'JavaFX *requires JDK*' -or
+        $_.Exception.Message -like 'Could not determine the JavaFX SDK version*' -or
+        $_.Exception.Message -like 'Unknown JavaFX SDK version*') {
+        throw
+    }
     Write-Warning "Could not determine the active JDK for native-access settings: $($_.Exception.Message)"
 }
 $configured = [System.Collections.Generic.List[string]]::new()

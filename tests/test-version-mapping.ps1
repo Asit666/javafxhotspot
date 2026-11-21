@@ -197,6 +197,39 @@ try {
     }
 }
 
+$mismatchRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('javafxhotspot mismatch-' + [guid]::NewGuid().ToString('N'))
+$mismatchLib = Join-Path $mismatchRoot 'javafx-27.0.1.1-windows-x64\lib'
+try {
+    New-Item -ItemType Directory -Path $mismatchLib -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $mismatchRoot 'javafx-27.0.1.1-windows-x64\javafx-version.txt') -Value '21.0.13.1'
+    $metadataCheck = Test-JavaFxSdkVersionMetadata -SdkPath $mismatchLib -ExpectedVersion '27.0.1.1'
+    if ($metadataCheck.Matches -or $metadataCheck.Found -ne '21.0.13.1') {
+        throw 'Existing SDK metadata mismatch was not detected.'
+    }
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $baseJar = Join-Path $mismatchLib 'javafx.base.jar'
+    $jarArchive = [System.IO.Compression.ZipFile]::Open($baseJar, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $manifestEntry = $jarArchive.CreateEntry('META-INF/MANIFEST.MF')
+        $writer = New-Object System.IO.StreamWriter($manifestEntry.Open())
+        try {
+            $writer.Write("Implementation-Version: 21.0.13.1`r`n")
+        } finally {
+            $writer.Dispose()
+        }
+    } finally {
+        $jarArchive.Dispose()
+    }
+    if ((Get-JavaFxJarVersion -JarPath $baseJar) -ne '21.0.13.1') {
+        throw 'JavaFX JAR manifest version was not detected.'
+    }
+} finally {
+    if (Test-Path -LiteralPath $mismatchRoot) {
+        Remove-Item -LiteralPath $mismatchRoot -Recurse -Force
+    }
+}
+
 $metadataRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('javafxhotspot metadata-' + [guid]::NewGuid().ToString('N'))
 $metadataLib = Join-Path $metadataRoot 'MyCustomSDK\lib'
 try {
