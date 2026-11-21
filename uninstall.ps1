@@ -52,6 +52,14 @@ if ($hasManagedPathMetadata) {
     }
 }
 if ($managedFxPath -and (Test-PathEntryEquals -PathEntry $userFxPath -Directory $managedFxPath)) {
+    $restoreIsManaged = $false
+    if ($restoreUserFxPath) {
+        $restoreIsManaged = (Test-PathEntryEquals -PathEntry $restoreUserFxPath -Directory $managedFxPath) -or
+            (Test-PathWithinDirectory -Path $restoreUserFxPath -Directory $sdkRoot)
+    }
+    if ($restoreIsManaged) {
+        $restoreUserFxPath = $null
+    }
     [Environment]::SetEnvironmentVariable('PATH_TO_FX', $restoreUserFxPath, 'User')
 } elseif (-not $hasManagedPathMetadata -and (Test-PathWithinDirectory -Path $userFxPath -Directory $sdkRoot)) {
     [Environment]::SetEnvironmentVariable('PATH_TO_FX', $null, 'User')

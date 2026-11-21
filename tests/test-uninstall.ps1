@@ -45,7 +45,8 @@ try {
     if ($junctionFailure -notmatch 'contains linked directories' -or
         (Get-Content -LiteralPath (Join-Path $externalDataPath 'keep.txt') -Raw) -ne "preserve$([Environment]::NewLine)" -or
         -not (Test-Path -LiteralPath $installRoot -PathType Container)) {
-        throw 'Uninstaller did not safely refuse a linked directory without touching external files.'
+        $externalKeep = Get-Content -LiteralPath (Join-Path $externalDataPath 'keep.txt') -Raw
+        throw "Uninstaller linked-directory assertion failed. JunctionFailure=$junctionFailure ExternalKeep=$externalKeep InstallExists=$(Test-Path -LiteralPath $installRoot)"
     }
     [System.IO.Directory]::Delete($linkedDirectoryPath, $false)
 
@@ -132,6 +133,25 @@ try {
         throw 'Uninstaller did not remove only recognized JavaFX Hotspot ZIP archives.'
     }
     [System.IO.Directory]::Delete($linkedDownloadPath, $false)
+
+    New-Item -ItemType Directory -Path $bin, $sdkLib -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $bin 'marker.txt') -Value 'test'
+    $env:PATH = $bin + ';' + $previousPath
+    $env:PATH_TO_FX = $sdkLib
+    [Environment]::SetEnvironmentVariable('Path', $bin + ';C:\Keep', 'User')
+    [Environment]::SetEnvironmentVariable('PATH_TO_FX', $sdkLib, 'User')
+    Set-Content -LiteralPath (Join-Path $installRoot 'managed-path-to-fx.txt') -Value $sdkLib -NoNewline
+    Set-Content -LiteralPath (Join-Path $installRoot 'previous-path-to-fx.txt') -Value $sdkLib
+    $scriptPath = (Join-Path $repositoryRoot 'uninstall.ps1').Replace("'", "''")
+    $isolatedHome = $tempRoot.Replace("'", "''")
+    $staleMetadataOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command (
+        "Set-Variable -Name HOME -Scope Global -Value '$isolatedHome' -Force; & '$scriptPath'") 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Uninstaller failed the stale-managed-PATH scenario: $($staleMetadataOutput -join ' ')"
+    }
+    if ([Environment]::GetEnvironmentVariable('PATH_TO_FX', 'User')) {
+        throw 'Uninstaller left the managed SDK path behind when stale metadata restored the same managed SDK.'
+    }
 
     New-Item -ItemType Directory -Path $bin, $sdkLib -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $bin 'marker.txt') -Value 'test'

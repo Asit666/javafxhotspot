@@ -232,6 +232,15 @@ if (Test-Path -LiteralPath $managedPathToFxFile -PathType Leaf) {
 } else {
     $previousPathToFx = $currentUserFxPath
 }
+if ($previousPathToFx) {
+    $previousIsManaged = (Test-PathEntryEquals -PathEntry $previousPathToFx -Directory $sdkLib) -or
+        (Test-PathWithinDirectory -Path $previousPathToFx -Directory $sdkRoot)
+} else {
+    $previousIsManaged = $false
+}
+if ($previousIsManaged) {
+    $previousPathToFx = $null
+}
 Set-Content -LiteralPath $previousPathToFxFile -Value ([string] $previousPathToFx)
 Set-Content -LiteralPath $managedPathToFxFile -Value $sdkLib -NoNewline
 
