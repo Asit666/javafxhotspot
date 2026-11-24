@@ -7,6 +7,32 @@ if ($env:OS -ne 'Windows_NT') {
     throw 'The updater currently supports Windows only.'
 }
 
+if (-not $env:JAVAFX_HOTSPOT_UPDATE_HELPER -and
+    -not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    $managedUpdaterBin = Join-Path $env:LOCALAPPDATA 'JavaFXHotspot\bin'
+    $currentUpdaterBin = [System.IO.Path]::GetFullPath($PSScriptRoot)
+    $shouldUseHelper = $currentUpdaterBin.Equals(
+        [System.IO.Path]::GetFullPath($managedUpdaterBin),
+        [System.StringComparison]::OrdinalIgnoreCase)
+} else {
+    $shouldUseHelper = $false
+}
+if ($shouldUseHelper) {
+    $helperRoot = Join-Path ([System.IO.Path]::GetTempPath()) (
+        'javafxhotspot-update-helper-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $helperRoot -Force | Out-Null
+    $helperScript = Join-Path $helperRoot 'javafxupdate-impl.ps1'
+    Copy-Item -LiteralPath $PSCommandPath -Destination $helperScript -Force
+    try {
+        $env:JAVAFX_HOTSPOT_UPDATE_HELPER = '1'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $helperScript
+        exit $LASTEXITCODE
+    } finally {
+        $env:JAVAFX_HOTSPOT_UPDATE_HELPER = $null
+        Remove-Item -LiteralPath $helperRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $repositoryArchive = 'https://github.com/Asit666/javafxhotspot/archive/refs/heads/main.zip'
 $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) (
     'javafxhotspot-update-' + [guid]::NewGuid().ToString('N'))
