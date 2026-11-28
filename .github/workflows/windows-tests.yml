@@ -37,6 +37,9 @@ jobs:
       - name: Test JavaFX/JDK compatibility table
         shell: pwsh
         run: ./tests/test-version-mapping.ps1
+      - name: Test installer rollback recovery
+        shell: pwsh
+        run: ./tests/test-install-rollback.ps1
       - name: Test multi-IDE JavaFX setup
         shell: pwsh
         run: ./tests/test-ide-setup.ps1
@@ -66,6 +69,11 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'JavaFXHotspot\bin\javafxupdate.cmd') -PathType Leaf)) {
             throw 'Installer did not install the javafxupdate command.'
+          }
+
+          ./install.ps1
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Running the installer a second time failed.'
           }
 
           $javafxCommand = Join-Path $env:LOCALAPPDATA 'JavaFXHotspot\bin\javafx.cmd'

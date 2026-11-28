@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $repositoryRoot 'scripts\common.ps1')
+. (Join-Path $PSScriptRoot 'test-helpers.ps1')
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('javafxhotspot commands test-' + [guid]::NewGuid().ToString('N'))
 $fakeJdkBin = Join-Path $tempRoot 'jdk\bin'
 $sdkLib = Join-Path $tempRoot 'sdk\javafx-21.0.13.1-windows-x64\lib'
@@ -12,6 +13,7 @@ $javacLog = Join-Path $tempRoot 'javac.txt'
 $javaLog = Join-Path $tempRoot 'java.txt'
 $previousPath = $env:PATH
 $previousPathToFx = $env:PATH_TO_FX
+$previousUserPathToFx = [Environment]::GetEnvironmentVariable('PATH_TO_FX', 'User')
 $previousOs = $env:OS
 $previousLocation = (Get-Location).Path
 $previousJavacFail = $env:JAVAFX_TEST_JAVAC_FAIL
@@ -22,7 +24,7 @@ $previousJavaLog = $env:JAVAFX_TEST_JAVA_LOG
 try {
     New-Item -ItemType Directory -Path $fakeJdkBin, $sdkLib, $sourceDirectory, $resourceDirectory -Force | Out-Null
     foreach ($jarName in @('javafx.base.jar', 'javafx.graphics.jar', 'javafx.controls.jar', 'javafx.fxml.jar', 'javafx.media.jar', 'javafx.web.jar')) {
-        Set-Content -LiteralPath (Join-Path $sdkLib $jarName) -Value 'test'
+        New-TestJavaFxJar -Path (Join-Path $sdkLib $jarName) -Version '21.0.13.1'
     }
     $fakeSdkBin = Join-Path (Split-Path -Parent $sdkLib) 'bin'
     New-Item -ItemType Directory -Path $fakeSdkBin -Force | Out-Null
@@ -77,9 +79,16 @@ public class MyApp {
     public static void main(String[] args) {}
 }
 '@ | Set-Content -LiteralPath (Join-Path $sourceDirectory 'MyApp.java') -Encoding UTF8
+    @'
+package realpkg;
+public class TrapApp {
+    public static void main(String[] args) {}
+}
+'@ | Set-Content -LiteralPath (Join-Path $sourceDirectory 'TrapApp.java') -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $resourceDirectory 'app.css') -Value 'body {}'
     $env:PATH = $fakeJdkBin + ';' + $previousPath
     $env:PATH_TO_FX = $sdkLib
+    [Environment]::SetEnvironmentVariable('PATH_TO_FX', $null, 'User')
     $env:JAVAFX_TEST_JAVAC_LOG = $javacLog
     $env:JAVAFX_TEST_JAVA_LOG = $javaLog
     $env:JAVAFX_MODULES = 'javafx.controls,javafx.fxml,javafx.media,javafx.web'
@@ -141,6 +150,30 @@ public class MyApp {
         throw "javafx did not preserve JVM options, package resolution, or application arguments. Arguments: $javaArguments"
     }
 
+    & (Join-Path $repositoryRoot 'bin\javafx-impl.ps1') 'trapapp'
+    if ($LASTEXITCODE -ne 0) {
+        throw 'javafx failed to resolve a lowercase short class name.'
+    }
+    $javaArguments = Get-Content -LiteralPath $javaLog -Raw
+    if ($javaArguments -notmatch '<realpkg\.TrapApp>') {
+        throw "javafx did not preserve the source filename's class-name casing. Arguments: $javaArguments"
+    }
+
+    $previousJavaArguments = Get-Content -LiteralPath $javaLog -Raw
+    [System.IO.File]::WriteAllText((Join-Path $sdkLib 'javafx.base.jar'), 'corrupt nonempty JAR')
+    $corruptLauncherFailure = $null
+    try {
+        & (Join-Path $repositoryRoot 'bin\javafx-impl.ps1') 'MyApp'
+    } catch {
+        $corruptLauncherFailure = $_.Exception.Message
+    }
+    if (-not $corruptLauncherFailure -or
+        $corruptLauncherFailure -notlike '*incomplete or damaged*javafx.base.jar*' -or
+        (Get-Content -LiteralPath $javaLog -Raw) -cne $previousJavaArguments) {
+        throw 'javafx must reject an unreadable SDK JAR before launching Java.'
+    }
+    New-TestJavaFxJar -Path (Join-Path $sdkLib 'javafx.base.jar') -Version '21.0.13.1'
+
     $packageName = Get-JavaPackageName -SourcePath (Join-Path $sourceDirectory 'MyApp.java')
     if ($packageName -ne 'example') {
         throw "Package comments or string text were misdetected: $packageName"
@@ -158,6 +191,7 @@ public class MyApp {
     Set-Location -LiteralPath $previousLocation
     $env:PATH = $previousPath
     $env:PATH_TO_FX = $previousPathToFx
+    [Environment]::SetEnvironmentVariable('PATH_TO_FX', $previousUserPathToFx, 'User')
     $env:OS = $previousOs
     Remove-Item Env:JAVAFX_TEST_JAVAC_LOG -ErrorAction SilentlyContinue
     Remove-Item Env:JAVAFX_TEST_JAVA_LOG -ErrorAction SilentlyContinue

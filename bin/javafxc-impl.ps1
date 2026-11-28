@@ -11,7 +11,6 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\scripts\common.ps1')
 
 $sdk = Get-RequiredJavaFxPath
-$null = Get-JavaFxSdkJars -SdkPath $sdk
 
 $sources = @((Resolve-JavaSource -Source $Source))
 foreach ($additionalSource in $AdditionalSources) {

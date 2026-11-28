@@ -12,7 +12,6 @@ if (-not $CommandArguments -or $CommandArguments.Count -eq 0) {
 }
 
 $sdk = Get-RequiredJavaFxPath
-$null = Get-JavaFxSdkJars -SdkPath $sdk
 
 $vmOptions = [System.Collections.Generic.List[string]]::new()
 $programArguments = [System.Collections.Generic.List[string]]::new()
@@ -50,10 +49,9 @@ if ($className.EndsWith('.java', [System.StringComparison]::OrdinalIgnoreCase)) 
 } elseif ($className -notmatch '\.') {
     try {
         $source = Resolve-JavaSource -Source "$className.java"
+        $simpleName = [System.IO.Path]::GetFileNameWithoutExtension($source)
         $packageName = Get-JavaPackageName -SourcePath $source
-        if ($packageName) {
-            $mainClass = "$packageName.$className"
-        }
+        $mainClass = if ($packageName) { "$packageName.$simpleName" } else { $simpleName }
     } catch {
         if ($_.Exception.Message -like 'Found multiple files named*') {
             throw

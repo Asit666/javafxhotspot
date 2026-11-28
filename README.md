@@ -442,10 +442,13 @@ remote script directly into PowerShell.
 
 ## Development checks
 
-Run the Windows PowerShell regression tests:
+The clean release ZIP intentionally excludes `tests/`, including
+`test-update.ps1` and `test-commands.ps1`. These development checks are only
+available in a Git clone or source checkout that includes the tests directory:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-version-mapping.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-install-rollback.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-ide-setup.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-update.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-uninstall.ps1

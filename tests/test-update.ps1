@@ -13,11 +13,6 @@ $global:javafxHotspotMockArchivePath = $archivePath
 $updaterCommandText = Get-Content -LiteralPath (Join-Path $repositoryRoot 'bin\javafxupdate.cmd') -Raw
 if ($updaterCommandText -notmatch 'javafxhotspot-update-' -or
     $updaterCommandText -notmatch 'copy /y "%~dp0javafxupdate-impl\.ps1"') {
-    throw 'The updater launcher must execute a temporary copy of the updater implementation.'
-}
-$updaterCommandText = Get-Content -LiteralPath (Join-Path $repositoryRoot 'bin\javafxupdate.cmd') -Raw
-if ($updaterCommandText -notmatch 'javafxhotspot-update-' -or
-    $updaterCommandText -notmatch 'copy /y "%~dp0javafxupdate-impl\.ps1"') {
     throw 'The updater launcher must copy its PowerShell implementation to a temporary file before execution.'
 }
 

@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\scripts\common.ps1')
+. (Join-Path $PSScriptRoot 'test-helpers.ps1')
 
 $fakeJdkBin = Join-Path ([System.IO.Path]::GetTempPath()) ("javafxhotspot fake jdk-" + [guid]::NewGuid().ToString('N'))
 $fakeJdkLog = Join-Path $fakeJdkBin 'version-arguments.txt'
@@ -80,9 +81,9 @@ $incompleteLib = Join-Path $sdkFallbackRoot 'incomplete\lib'
 $completeLib = Join-Path $sdkFallbackRoot 'complete\javafx-25.0.5.1-windows-x64\lib'
 try {
     New-Item -ItemType Directory -Path $incompleteLib, $completeLib -Force | Out-Null
-    Set-Content -LiteralPath (Join-Path $incompleteLib 'javafx.controls.jar') -Value 'test'
+    New-TestJavaFxJar -Path (Join-Path $incompleteLib 'javafx.controls.jar')
     foreach ($jarName in @('javafx.base.jar', 'javafx.graphics.jar', 'javafx.controls.jar', 'javafx.fxml.jar')) {
-        Set-Content -LiteralPath (Join-Path $completeLib $jarName) -Value 'test'
+        New-TestJavaFxJar -Path (Join-Path $completeLib $jarName) -Version '25.0.5.1'
     }
     $completeBin = Join-Path (Split-Path -Parent $completeLib) 'bin'
     New-Item -ItemType Directory -Path $completeBin -Force | Out-Null
@@ -106,12 +107,14 @@ try {
     }
 }
 $previousModules = $env:JAVAFX_MODULES
+$previousPathToFx = $env:PATH_TO_FX
+$previousUserPathToFx = [Environment]::GetEnvironmentVariable('PATH_TO_FX', 'User')
 $sdkTestRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('javafxhotspot sdk validation-' + [guid]::NewGuid().ToString('N'))
 $sdkTestLib = Join-Path $sdkTestRoot 'lib'
 try {
     New-Item -ItemType Directory -Path $sdkTestLib -Force | Out-Null
     foreach ($jarName in @('javafx.base.jar', 'javafx.graphics.jar', 'javafx.controls.jar', 'javafx.fxml.jar')) {
-        Set-Content -LiteralPath (Join-Path $sdkTestLib $jarName) -Value 'test'
+        New-TestJavaFxJar -Path (Join-Path $sdkTestLib $jarName)
     }
     $sdkTestBin = Join-Path $sdkTestRoot 'bin'
     New-Item -ItemType Directory -Path $sdkTestBin -Force | Out-Null
@@ -124,6 +127,42 @@ try {
     if (@(Get-JavaFxSdkJars -SdkPath $sdkTestLib -ValidateNativeLibraries).Count -ne 4) {
         throw 'JavaFX SDK native-library validation did not preserve JAR enumeration.'
     }
+    $corruptJarPath = Join-Path $sdkTestLib 'javafx.base.jar'
+    [System.IO.File]::WriteAllText($corruptJarPath, 'not a valid JAR')
+    try {
+        Test-JavaFxJarArchive -JarPath $corruptJarPath
+        throw 'A nonempty corrupt JavaFX JAR should be rejected.'
+    } catch {
+        if ($_.Exception.Message -notlike "*'$corruptJarPath'*not a readable archive*") {
+            throw
+        }
+    }
+    $env:PATH_TO_FX = $sdkTestLib
+    [Environment]::SetEnvironmentVariable('PATH_TO_FX', $null, 'User')
+    if ($null -ne (Get-InstalledJavaFxPath)) {
+        throw 'SDK selection must reject a nonempty but unreadable JavaFX JAR.'
+    }
+    try {
+        Get-RequiredJavaFxPath | Out-Null
+        throw 'The command SDK-selection path must reject a nonempty but unreadable JavaFX JAR.'
+    } catch {
+        if ($_.Exception.Message -notlike '*incomplete or damaged*javafx.base.jar*') {
+            throw
+        }
+    }
+    try {
+        Get-JavaFxJarVersion -JarPath $corruptJarPath | Out-Null
+        throw 'A corrupt JavaFX base JAR must not be reported as merely version-unknown.'
+    } catch {
+        if ($_.Exception.Message -notlike "*'$corruptJarPath'*not a readable archive*") {
+            throw
+        }
+    }
+    New-TestJavaFxJar -Path $corruptJarPath -WithoutVersion
+    if ($null -ne (Get-JavaFxJarVersion -JarPath $corruptJarPath)) {
+        throw 'A valid JavaFX JAR without version metadata should be reported as version-unknown.'
+    }
+    New-TestJavaFxJar -Path $corruptJarPath
     [System.IO.File]::WriteAllText((Join-Path $sdkTestBin 'glass.dll'), '')
     try {
         Get-JavaFxSdkJars -SdkPath $sdkTestLib -ValidateNativeLibraries | Out-Null
@@ -192,6 +231,8 @@ try {
     }
 } finally {
     $env:JAVAFX_MODULES = $previousModules
+    $env:PATH_TO_FX = $previousPathToFx
+    [Environment]::SetEnvironmentVariable('PATH_TO_FX', $previousUserPathToFx, 'User')
     if (Test-Path -LiteralPath $sdkTestRoot) {
         Remove-Item -LiteralPath $sdkTestRoot -Recurse -Force
     }
@@ -206,23 +247,46 @@ try {
     if ($metadataCheck.Matches -or $metadataCheck.Found -ne '21.0.13.1') {
         throw 'Existing SDK metadata mismatch was not detected.'
     }
-    Add-Type -AssemblyName System.IO.Compression
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $baseJar = Join-Path $mismatchLib 'javafx.base.jar'
-    $jarArchive = [System.IO.Compression.ZipFile]::Open($baseJar, [System.IO.Compression.ZipArchiveMode]::Create)
-    try {
-        $manifestEntry = $jarArchive.CreateEntry('META-INF/MANIFEST.MF')
-        $writer = New-Object System.IO.StreamWriter($manifestEntry.Open())
-        try {
-            $writer.Write("Implementation-Version: 21.0.13.1`r`n")
-        } finally {
-            $writer.Dispose()
-        }
-    } finally {
-        $jarArchive.Dispose()
+    Remove-Item -LiteralPath (Join-Path $mismatchRoot 'javafx-27.0.1.1-windows-x64\javafx-version.txt')
+    $missingMetadata = Test-JavaFxSdkVersionMetadata -SdkPath $mismatchLib -ExpectedVersion '27.0.1.1'
+    if ($missingMetadata.Matches -or $null -ne $missingMetadata.Found) {
+        throw 'Missing SDK version metadata must be reported as unverified, not as a match.'
     }
+    $baseJar = Join-Path $mismatchLib 'javafx.base.jar'
+    New-TestJavaFxJar -Path $baseJar -Version '21.0.13.1'
     if ((Get-JavaFxJarVersion -JarPath $baseJar) -ne '21.0.13.1') {
         throw 'JavaFX JAR manifest version was not detected.'
+    }
+    $requiredSdkJars = @('javafx.base.jar', 'javafx.graphics.jar', 'javafx.controls.jar', 'javafx.fxml.jar')
+    foreach ($jarName in $requiredSdkJars) {
+        New-TestJavaFxJar -Path (Join-Path $mismatchLib $jarName) -Version '27.0.1.1'
+    }
+    New-TestJavaFxJar -Path (Join-Path $mismatchLib 'javafx.controls.jar') -Version '21.0.13.1'
+    New-TestJavaFxJar -Path (Join-Path $mismatchLib 'javafx.fxml.jar') -WithoutVersion
+    $jarVersions = Test-JavaFxSdkJarVersions -SdkPath $mismatchLib `
+        -ExpectedVersion '27.0.1.1' -RequiredJars $requiredSdkJars
+    if (@($jarVersions.Mismatches | Where-Object { $_ -like 'javafx.controls.jar*' }).Count -ne 1 -or
+        @($jarVersions.Unverifiable | Where-Object { $_ -eq 'javafx.fxml.jar' }).Count -ne 1) {
+        throw 'All available embedded JAR versions must be checked, with unverifiable JARs reported explicitly.'
+    }
+    New-TestJavaFxJar -Path (Join-Path $mismatchLib 'javafx.controls.jar') -Version '27.0.1.1'
+    $integrityJars = [ordered]@{}
+    foreach ($jarName in $requiredSdkJars) {
+        $integrityJars[$jarName] = (Get-FileHash -LiteralPath (Join-Path $mismatchLib $jarName) -Algorithm SHA256).Hash
+    }
+    $integrityPath = Join-Path $mismatchRoot 'javafx-27.0.1.1-windows-x64\javafx-sdk-integrity.json'
+    [pscustomobject]@{ Version = '27.0.1.1'; Jars = $integrityJars } |
+        ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $integrityPath
+    $integrityCheck = Test-JavaFxSdkJarIntegrityMetadata -SdkPath $mismatchLib `
+        -ExpectedVersion '27.0.1.1' -RequiredJars $requiredSdkJars
+    if (-not $integrityCheck.Matches) {
+        throw 'Matching integrity metadata should verify JARs whose embedded version is unavailable.'
+    }
+    New-TestJavaFxJar -Path (Join-Path $mismatchLib 'javafx.fxml.jar') -Version '25.0.5.1'
+    $integrityCheck = Test-JavaFxSdkJarIntegrityMetadata -SdkPath $mismatchLib `
+        -ExpectedVersion '27.0.1.1' -RequiredJars $requiredSdkJars
+    if ($integrityCheck.Matches) {
+        throw 'Changed JAR contents must invalidate the SDK integrity metadata.'
     }
 } finally {
     if (Test-Path -LiteralPath $mismatchRoot) {
@@ -256,6 +320,99 @@ try {
 } finally {
     if (Test-Path -LiteralPath $metadataRoot) {
         Remove-Item -LiteralPath $metadataRoot -Recurse -Force
+    }
+}
+
+$publicationRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('javafxhotspot publication-' + [guid]::NewGuid().ToString('N'))
+$publicationStage = Join-Path $publicationRoot 'stage'
+$publicationBackup = Join-Path $publicationRoot 'backup'
+$publicationTarget = Join-Path $publicationRoot 'managed'
+$blockedParent = Join-Path $publicationRoot 'blocked-parent'
+$publicationJournal = [System.Collections.Generic.List[object]]::new()
+try {
+    New-Item -ItemType Directory -Path $publicationStage, $publicationTarget -Force | Out-Null
+    $oldManagedFile = Join-Path $publicationTarget 'javafx.cmd'
+    $newManagedFile = Join-Path $publicationStage 'javafx.cmd'
+    Set-Content -LiteralPath $oldManagedFile -Value 'old-launcher'
+    Set-Content -LiteralPath $newManagedFile -Value 'new-launcher'
+    Set-Content -LiteralPath $blockedParent -Value 'block'
+    $secondStagedFile = Join-Path $publicationStage 'javafxsetup.cmd'
+    Set-Content -LiteralPath $secondStagedFile -Value 'new-setup'
+    $publicationFailure = $null
+    try {
+        Publish-InstallationFileSet -Items @(
+            [pscustomobject]@{ Source = $newManagedFile; Destination = $oldManagedFile },
+            [pscustomobject]@{ Source = $secondStagedFile; Destination = (Join-Path $blockedParent 'javafxsetup.cmd') }
+        ) -BackupDirectory $publicationBackup -Journal $publicationJournal
+    } catch {
+        $publicationFailure = $_.Exception.Message
+    }
+    if (-not $publicationFailure -or
+        (Get-Content -LiteralPath $oldManagedFile -Raw) -notmatch 'old-launcher' -or
+        (Get-Content -LiteralPath $blockedParent -Raw) -notmatch 'block') {
+        throw 'A failed staged file publication did not restore previously installed files.'
+    }
+
+    $retentionRoot = Join-Path $publicationRoot 'retention'
+    $retentionStage = Join-Path $retentionRoot 'stage'
+    $retentionTarget = Join-Path $retentionRoot 'managed'
+    $retentionBackup = Join-Path $retentionRoot 'backup'
+    New-Item -ItemType Directory -Path $retentionStage, $retentionTarget -Force | Out-Null
+    $retainedOldFile = Join-Path $retentionTarget 'javafxc.cmd'
+    $retainedNewFile = Join-Path $retentionStage 'javafxc.cmd'
+    Set-Content -LiteralPath $retainedOldFile -Value 'recoverable-old-launcher'
+    Set-Content -LiteralPath $retainedNewFile -Value 'new-launcher'
+    $missingStagedFile = Join-Path $retentionStage 'missing.cmd'
+    $retentionJournal = [System.Collections.Generic.List[object]]::new()
+    $global:blockedRestoreSource = Join-Path $retentionBackup 'file-000'
+    $global:blockedRestoreDestination = $retainedOldFile
+    function global:Move-Item {
+        [CmdletBinding()]
+        param(
+            [string] $LiteralPath,
+            [string] $Destination,
+            [switch] $Force
+        )
+        if ($LiteralPath -eq $global:blockedRestoreSource -and
+            $Destination -eq $global:blockedRestoreDestination) {
+            throw 'Simulated failure restoring the original installation file.'
+        }
+        Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath `
+            -Destination $Destination -Force:$Force -ErrorAction Stop
+    }
+    try {
+        try {
+            Publish-InstallationFileSet -Items @(
+                [pscustomobject]@{ Source = $retainedNewFile; Destination = $retainedOldFile },
+                [pscustomobject]@{ Source = $missingStagedFile; Destination = (Join-Path $retentionTarget 'javafxsetup.cmd') }
+            ) -BackupDirectory $retentionBackup -Journal $retentionJournal
+        } catch {
+            $publicationFailure = $_.Exception.Message
+        }
+        $retryFailure = $null
+        try {
+            Restore-InstallationFileSet -Journal $retentionJournal.ToArray()
+        } catch {
+            $retryFailure = $_.Exception.Message
+        }
+        if (-not $publicationFailure -or -not $retryFailure -or
+            -not (Test-Path -LiteralPath $global:blockedRestoreSource -PathType Leaf) -or
+            (Get-Content -LiteralPath $global:blockedRestoreSource -Raw) -notmatch 'recoverable-old-launcher') {
+            $backupExists = Test-Path -LiteralPath $global:blockedRestoreSource -PathType Leaf
+            $backupContents = if ($backupExists) { Get-Content -LiteralPath $global:blockedRestoreSource -Raw } else { '(missing)' }
+            throw "A failed automatic and retried rollback must leave the original file backup available. Publish='$publicationFailure'; retry='$retryFailure'; backupExists=$backupExists; backupContents='$backupContents'."
+        }
+    } finally {
+        function global:Remove-JavaFxMoveItemTestMock {
+            Remove-Item Function:\Move-Item -Force -ErrorAction SilentlyContinue
+            Remove-Item Function:\Remove-JavaFxMoveItemTestMock -Force -ErrorAction SilentlyContinue
+        }
+        Remove-JavaFxMoveItemTestMock
+        Remove-Variable blockedRestoreSource, blockedRestoreDestination -Scope Global -ErrorAction SilentlyContinue
+    }
+} finally {
+    if (Test-Path -LiteralPath $publicationRoot) {
+        Remove-Item -LiteralPath $publicationRoot -Recurse -Force
     }
 }
 

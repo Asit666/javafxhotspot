@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'test-helpers.ps1')
 $setupScript = Join-Path $repositoryRoot 'bin\javafxsetup-impl.ps1'
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("javafxhotspot ide test-" + [guid]::NewGuid().ToString('N'))
 $sdkPath = Join-Path $tempRoot 'fake-sdk\lib'
@@ -13,7 +14,7 @@ $previousPath = $env:PATH
 try {
     New-Item -ItemType Directory -Path $sdkPath, (Join-Path $projectPath '.vscode'), $testBin, $testScripts -Force | Out-Null
     foreach ($jarName in @('javafx.base.jar', 'javafx.controls.jar', 'javafx.fxml.jar', 'javafx.graphics.jar')) {
-        Set-Content -LiteralPath (Join-Path $sdkPath $jarName) -Value 'test'
+        New-TestJavaFxJar -Path (Join-Path $sdkPath $jarName)
     }
     $fakeSdkBin = Join-Path (Split-Path -Parent $sdkPath) 'bin'
     New-Item -ItemType Directory -Path $fakeSdkBin -Force | Out-Null
@@ -230,6 +231,20 @@ run.jvmargs=-Xmx512m --module-path="C:/old/javafx-sdk/lib" --enable-native-acces
         throw 'javafxsetup.cmd should preserve the IDE-specific failure reason and return a non-zero exit code.'
     }
 
+    $emptySettingsProject = Join-Path $tempRoot 'empty-vscode-settings-project'
+    $emptySettingsDirectory = Join-Path $emptySettingsProject '.vscode'
+    New-Item -ItemType Directory -Path $emptySettingsDirectory,(Join-Path $emptySettingsProject 'src\main\java') -Force | Out-Null
+    $emptySettingsPath = Join-Path $emptySettingsDirectory 'settings.json'
+    New-Item -ItemType File -Path $emptySettingsPath -Force | Out-Null
+    & $setupScript $emptySettingsProject -IDE vscode
+    if ($LASTEXITCODE -ne 0) {
+        throw 'javafxsetup should treat an empty VS Code settings.json as an empty object.'
+    }
+    $emptySettingsResult = Get-Content -LiteralPath $emptySettingsPath -Raw | ConvertFrom-Json
+    if ($emptySettingsResult.'java.project.sourcePaths' -notcontains 'src/main/java') {
+        throw 'javafxsetup did not populate settings after accepting an empty VS Code settings.json.'
+    }
+
     $incompleteSdkPath = Join-Path $tempRoot 'incomplete-sdk\lib'
     New-Item -ItemType Directory -Path $incompleteSdkPath -Force | Out-Null
     New-Item -ItemType File -Path (Join-Path $incompleteSdkPath 'javafx.controls.jar') | Out-Null
@@ -255,7 +270,7 @@ run.jvmargs=-Xmx512m --module-path="C:/old/javafx-sdk/lib" --enable-native-acces
     $quotedSdkPath = Join-Path $tempRoot "quote's-sdk\lib"
     New-Item -ItemType Directory -Path $quotedSdkPath -Force | Out-Null
     foreach ($jarName in @('javafx.base.jar', 'javafx.controls.jar', 'javafx.fxml.jar', 'javafx.graphics.jar')) {
-        Set-Content -LiteralPath (Join-Path $quotedSdkPath $jarName) -Value 'test'
+        New-TestJavaFxJar -Path (Join-Path $quotedSdkPath $jarName)
     }
     $quotedSdkBin = Join-Path (Split-Path -Parent $quotedSdkPath) 'bin'
     New-Item -ItemType Directory -Path $quotedSdkBin -Force | Out-Null

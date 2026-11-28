@@ -220,42 +220,19 @@ function Get-CurrentJdk {
 
 function Get-InstalledJavaFxPath {
     $processCandidate = $env:PATH_TO_FX
-    $requiredJars = @('javafx.base.jar', 'javafx.graphics.jar', 'javafx.controls.jar', 'javafx.fxml.jar')
-    $requiredNativeLibraries = @(
-        'glass.dll',
-        'javafx_font.dll',
-        'javafx_iio.dll',
-        'prism_d3d.dll',
-        'prism_sw.dll'
-    )
     $candidates = @(
         $processCandidate,
         [Environment]::GetEnvironmentVariable('PATH_TO_FX', 'User')
     ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
 
     foreach ($candidate in $candidates) {
-        $candidateComplete = Test-Path -LiteralPath $candidate -PathType Container
-        if ($candidateComplete) {
-            foreach ($jarName in $requiredJars) {
-                $jar = Get-Item -LiteralPath (Join-Path $candidate $jarName) -ErrorAction SilentlyContinue
-                if (-not $jar -or $jar.Length -le 0) {
-                    $candidateComplete = $false
-                    break
-                }
+        if (Test-Path -LiteralPath $candidate -PathType Container) {
+            try {
+                Get-JavaFxSdkJars -SdkPath $candidate -ValidateNativeLibraries | Out-Null
+                return $candidate
+            } catch {
+                continue
             }
-        }
-        if ($candidateComplete) {
-            $nativeDirectory = Join-Path (Split-Path -Parent $candidate) 'bin'
-            foreach ($libraryName in $requiredNativeLibraries) {
-                $library = Get-Item -LiteralPath (Join-Path $nativeDirectory $libraryName) -ErrorAction SilentlyContinue
-                if (-not $library -or $library.Length -le 0) {
-                    $candidateComplete = $false
-                    break
-                }
-            }
-        }
-        if ($candidateComplete) {
-            return $candidate
         }
     }
 
@@ -298,7 +275,7 @@ function Test-JavaFxSdkVersionMetadata {
     $versionFile = Join-Path $sdkRoot 'javafx-version.txt'
     if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) {
         return [pscustomobject]@{
-            Matches = $true
+            Matches = $false
             Found = $null
         }
     }
@@ -309,44 +286,282 @@ function Test-JavaFxSdkVersionMetadata {
     }
 }
 
+function Test-JavaFxSdkJarVersions {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $SdkPath,
+
+        [Parameter(Mandatory = $true)]
+        [string] $ExpectedVersion,
+
+        [Parameter(Mandatory = $true)]
+        [string[]] $RequiredJars
+    )
+
+    $mismatches = [System.Collections.Generic.List[string]]::new()
+    $unverifiable = [System.Collections.Generic.List[string]]::new()
+    foreach ($jarName in $RequiredJars) {
+        $jarPath = Join-Path $SdkPath $jarName
+        try {
+            $jarVersion = Get-JavaFxJarVersion -JarPath $jarPath
+            if ($null -eq $jarVersion) {
+                $unverifiable.Add($jarName)
+            } elseif ($jarVersion -ne $ExpectedVersion) {
+                $mismatches.Add("$jarName (expected JavaFX $ExpectedVersion, found $jarVersion)")
+            }
+        } catch {
+            $mismatches.Add("$jarName (unreadable archive or version metadata)")
+        }
+    }
+
+    [pscustomobject]@{
+        Mismatches = $mismatches.ToArray()
+        Unverifiable = $unverifiable.ToArray()
+    }
+}
+
+function Test-JavaFxSdkJarIntegrityMetadata {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $SdkPath,
+
+        [Parameter(Mandatory = $true)]
+        [string] $ExpectedVersion,
+
+        [Parameter(Mandatory = $true)]
+        [string[]] $RequiredJars
+    )
+
+    $integrityPath = Join-Path (Split-Path -Parent $SdkPath) 'javafx-sdk-integrity.json'
+    if (-not (Test-Path -LiteralPath $integrityPath -PathType Leaf)) {
+        return [pscustomobject]@{
+            Exists = $false
+            Matches = $false
+            Failures = @('integrity metadata is missing')
+            ArchiveSha256 = $null
+        }
+    }
+
+    $failures = [System.Collections.Generic.List[string]]::new()
+    $archiveSha256 = $null
+    try {
+        $metadataItem = Get-Item -LiteralPath $integrityPath -Force -ErrorAction Stop
+        if ($metadataItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw 'integrity metadata is a linked file'
+        }
+        $metadata = Get-Content -LiteralPath $integrityPath -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($metadata.Version -cne $ExpectedVersion) {
+            $failures.Add("expected version $ExpectedVersion, found '$($metadata.Version)'")
+        }
+        $archiveHashProperty = $metadata.PSObject.Properties['ArchiveSha256']
+        if ($archiveHashProperty -and $archiveHashProperty.Value -match '^(?i)[0-9a-f]{64}$') {
+            $archiveSha256 = $archiveHashProperty.Value.ToUpperInvariant()
+        }
+        foreach ($jarName in $RequiredJars) {
+            $expectedHashProperty = $metadata.Jars.PSObject.Properties[$jarName]
+            if (-not $expectedHashProperty -or
+                $expectedHashProperty.Value -notmatch '^(?i)[0-9a-f]{64}$') {
+                $failures.Add("$jarName hash is missing or invalid")
+                continue
+            }
+            $jarPath = Join-Path $SdkPath $jarName
+            if (-not (Test-Path -LiteralPath $jarPath -PathType Leaf)) {
+                $failures.Add("$jarName is missing")
+                continue
+            }
+            $actualHash = (Get-FileHash -LiteralPath $jarPath -Algorithm SHA256 -ErrorAction Stop).Hash
+            if ($actualHash -cne $expectedHashProperty.Value.ToUpperInvariant()) {
+                $failures.Add("$jarName hash does not match")
+            }
+        }
+    } catch {
+        $failures.Add($_.Exception.Message)
+    }
+
+    [pscustomobject]@{
+        Exists = $true
+        Matches = ($failures.Count -eq 0)
+        Failures = $failures.ToArray()
+        ArchiveSha256 = $archiveSha256
+    }
+}
+
+function Test-JavaFxJarArchive {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $JarPath
+    )
+
+    $jar = Get-Item -LiteralPath $JarPath -ErrorAction SilentlyContinue
+    if (-not $jar -or $jar.Length -le 0) {
+        throw "JavaFX JAR '$JarPath' is missing or empty."
+    }
+
+    $archive = $null
+    try {
+        Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($JarPath)
+        if ($archive.Entries.Count -eq 0) {
+            throw 'The archive contains no entries.'
+        }
+
+        $buffer = New-Object byte[] 81920
+        foreach ($entry in $archive.Entries) {
+            if ($entry.FullName.EndsWith('/')) {
+                continue
+            }
+            $stream = $entry.Open()
+            try {
+                while ($stream.Read($buffer, 0, $buffer.Length) -gt 0) {
+                }
+            } finally {
+                $stream.Dispose()
+            }
+        }
+    } catch {
+        throw "JavaFX JAR '$JarPath' is not a readable archive: $($_.Exception.Message)"
+    } finally {
+        if ($archive) {
+            $archive.Dispose()
+        }
+    }
+}
+
 function Get-JavaFxJarVersion {
     param(
         [Parameter(Mandatory = $true)]
         [string] $JarPath
     )
 
-    if (-not (Test-Path -LiteralPath $JarPath -PathType Leaf)) {
-        return $null
-    }
+    Test-JavaFxJarArchive -JarPath $JarPath
+    $archive = $null
     try {
-        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
         $archive = [System.IO.Compression.ZipFile]::OpenRead($JarPath)
+        $manifest = $archive.Entries | Where-Object {
+            $_.FullName -ieq 'META-INF/MANIFEST.MF'
+        } | Select-Object -First 1
+        if (-not $manifest) {
+            return $null
+        }
+        $reader = New-Object System.IO.StreamReader($manifest.Open())
         try {
-            $manifest = $archive.Entries | Where-Object {
-                $_.FullName -ieq 'META-INF/MANIFEST.MF'
-            } | Select-Object -First 1
-            if (-not $manifest) {
-                return $null
-            }
-            $reader = New-Object System.IO.StreamReader($manifest.Open())
-            try {
-                $text = $reader.ReadToEnd()
-            } finally {
-                $reader.Dispose()
-            }
-            $match = [regex]::Match(
-                $text,
-                '(?im)^(?:Implementation-Version|Bundle-Version):\s*(?<version>\d+(?:\.\d+)+)')
-            if ($match.Success) {
-                return $match.Groups['version'].Value
-            }
+            $text = $reader.ReadToEnd()
         } finally {
+            $reader.Dispose()
+        }
+        $match = [regex]::Match(
+            $text,
+            '(?im)^(?:Implementation-Version|Bundle-Version):\s*(?<version>\d+(?:\.\d+)+)')
+        if (-not $match.Success) {
+            return $null
+        }
+        return $match.Groups['version'].Value
+    } catch {
+        throw "Could not determine JavaFX version from '$JarPath': $($_.Exception.Message)"
+    } finally {
+        if ($archive) {
             $archive.Dispose()
         }
-    } catch {
-        return $null
     }
-    $null
+}
+
+function Publish-InstallationFileSet {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object[]] $Items,
+
+        [Parameter(Mandatory = $true)]
+        [string] $BackupDirectory,
+
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [System.Collections.Generic.List[object]] $Journal
+    )
+
+    New-Item -ItemType Directory -Path $BackupDirectory -Force | Out-Null
+    try {
+        for ($index = 0; $index -lt $Items.Count; $index++) {
+            $item = $Items[$index]
+            $destination = [System.IO.Path]::GetFullPath($item.Destination)
+            $parentDirectory = Split-Path -Parent $destination
+            New-Item -ItemType Directory -Path $parentDirectory -Force | Out-Null
+
+            if ($null -ne $item.Source -and -not (Test-Path -LiteralPath $item.Source -PathType Leaf)) {
+                throw "Staged installation file is missing: '$($item.Source)'."
+            }
+
+            $existingItem = Get-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue
+            if ($existingItem -and $existingItem.PSIsContainer) {
+                throw "Cannot publish an installation file over directory '$destination'."
+            }
+            if ($existingItem -and
+                ($existingItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                throw "Refusing to replace linked installation file '$destination'."
+            }
+
+            $backupPath = Join-Path $BackupDirectory ("file-{0:D3}" -f $index)
+            $entry = [pscustomobject]@{
+                Destination = $destination
+                Backup = $backupPath
+                HadOriginal = [bool] $existingItem
+                Published = $false
+            }
+            $entry | Add-Member -NotePropertyName Restored -NotePropertyValue $false
+            $Journal.Add($entry)
+
+            if ($existingItem) {
+                Move-Item -LiteralPath $destination -Destination $backupPath -ErrorAction Stop
+            }
+            if ($null -ne $item.Source) {
+                Move-Item -LiteralPath $item.Source -Destination $destination -ErrorAction Stop
+                $entry.Published = $true
+            }
+        }
+    } catch {
+        $publishError = $_.Exception.Message
+        try {
+            Restore-InstallationFileSet -Journal $Journal.ToArray()
+        } catch {
+            throw "Installation files could not be published: $publishError. Automatic file restoration failed; recovery files remain in '$BackupDirectory'. $($_.Exception.Message)"
+        }
+        throw "Installation files could not be published. Previous files were restored. $publishError"
+    }
+
+}
+
+function Restore-InstallationFileSet {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [object[]] $Journal
+    )
+
+    $failures = [System.Collections.Generic.List[string]]::new()
+    for ($index = $Journal.Count - 1; $index -ge 0; $index--) {
+        $entry = $Journal[$index]
+        if ($entry.Restored) {
+            continue
+        }
+        try {
+            if ($entry.Published -and (Test-Path -LiteralPath $entry.Destination -PathType Leaf)) {
+                Remove-Item -LiteralPath $entry.Destination -Force -ErrorAction Stop
+            }
+            if (Test-Path -LiteralPath $entry.Backup -PathType Leaf) {
+                Move-Item -LiteralPath $entry.Backup -Destination $entry.Destination -ErrorAction Stop
+            } elseif ($entry.HadOriginal -and
+                -not (Test-Path -LiteralPath $entry.Destination -PathType Leaf)) {
+                throw "Original file backup is missing: '$($entry.Backup)'."
+            }
+            $entry.Restored = $true
+        } catch {
+            $failures.Add("$($entry.Destination): $($_.Exception.Message)")
+        }
+    }
+
+    if ($failures.Count -gt 0) {
+        throw "Could not restore installation file(s): $($failures -join '; ')"
+    }
 }
 
 function Get-JavaFxSdkJars {
@@ -365,13 +580,14 @@ function Get-JavaFxSdkJars {
     $invalidJars = @()
     foreach ($jarName in $requiredJars) {
         $jarPath = Join-Path $SdkPath $jarName
-        $jar = Get-Item -LiteralPath $jarPath -ErrorAction SilentlyContinue
-        if (-not $jar -or $jar.Length -le 0) {
+        try {
+            Test-JavaFxJarArchive -JarPath $jarPath
+        } catch {
             $invalidJars += $jarName
         }
     }
     if ($invalidJars.Count -gt 0) {
-        throw "JavaFX SDK folder '$SdkPath' is incomplete or damaged. Missing or empty required JAR(s): $($invalidJars -join ', '). Reinstall JavaFX Hotspot to repair it."
+        throw "JavaFX SDK folder '$SdkPath' is incomplete or damaged. Missing, empty, or unreadable required JAR(s): $($invalidJars -join ', '). Reinstall JavaFX Hotspot to repair it."
     }
     if ($ValidateNativeLibraries) {
         $requiredNativeLibraries = @(

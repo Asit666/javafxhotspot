@@ -202,17 +202,19 @@ function Set-VsCodeClassPath {
     $settings = [pscustomobject]@{}
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         $settingsText = Get-Content -LiteralPath $path -Raw
-        $hadJsoncSyntax = $false
-        try {
-            $settings = ConvertFrom-JsonWithComments -JsonText $settingsText -HadJsoncSyntax ([ref]$hadJsoncSyntax)
-        } catch {
-            throw "Could not read '$path' as JSONC. Check its JSON syntax before running javafxsetup. $($_.Exception.Message)"
-        }
-        if ($hadJsoncSyntax) {
-            Write-Warning "Converting '$path' from JSONC to standard JSON; comments and trailing commas will be removed."
-        }
-        if ($null -eq $settings -or $settings -is [array] -or $settings -is [string] -or $settings -is [ValueType]) {
-            throw "Expected '$path' to contain a JSON object."
+        if (-not [string]::IsNullOrWhiteSpace($settingsText)) {
+            $hadJsoncSyntax = $false
+            try {
+                $settings = ConvertFrom-JsonWithComments -JsonText $settingsText -HadJsoncSyntax ([ref]$hadJsoncSyntax)
+            } catch {
+                throw "Could not read '$path' as JSONC. Check its JSON syntax before running javafxsetup. $($_.Exception.Message)"
+            }
+            if ($hadJsoncSyntax) {
+                Write-Warning "Converting '$path' from JSONC to standard JSON; comments and trailing commas will be removed."
+            }
+            if ($null -eq $settings -or $settings -is [array] -or $settings -is [string] -or $settings -is [ValueType]) {
+                throw "Expected '$path' to contain a JSON object."
+            }
         }
     }
 

@@ -25,16 +25,44 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = if ($env:GITHUB_EVENT_NAME -eq 'release') {
-            $env:GITHUB_REF_NAME
+          if ($env:GITHUB_EVENT_NAME -eq 'release') {
+            $tag = $env:GITHUB_REF_NAME
+            $gitRef = $env:GITHUB_REF
           } else {
-            '${{ inputs.tag }}'
+            $tag = $env:RELEASE_TAG
+            if ([string]::IsNullOrWhiteSpace($tag) -or $tag.Contains("`n") -or $tag.Contains("`r")) {
+              throw 'Provide a valid Git branch or tag name.'
+            }
+            $branchRef = "refs/heads/$tag"
+            $tagRef = "refs/tags/$tag"
+            git check-ref-format $branchRef
+            $branchFormatExitCode = $LASTEXITCODE
+            git check-ref-format $tagRef
+            $tagFormatExitCode = $LASTEXITCODE
+            if ($branchFormatExitCode -ne 0 -and $tagFormatExitCode -ne 0) {
+              throw "The supplied value '$tag' is not a valid Git branch or tag."
+            }
+            git show-ref --verify --quiet $branchRef
+            if ($LASTEXITCODE -eq 0) {
+              $gitRef = $branchRef
+            } else {
+              $gitRef = $tagRef
+            }
           }
-          $version = $tag.TrimStart('v')
+          git check-ref-format $gitRef
+          if ($LASTEXITCODE -ne 0) {
+            throw "The selected ref '$gitRef' is invalid."
+          }
+          $commit = git rev-parse --verify "$($gitRef)^{commit}"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not resolve '$gitRef' to a commit."
+          }
+          $version = ($tag -replace '^v', '') -replace '[^A-Za-z0-9._-]', '-'
           $archive = Join-Path $env:GITHUB_WORKSPACE "javafxhotspot-$version.zip"
-          git archive --format=zip --prefix="javafxhotspot-$version/" --output=$archive $tag
+          git archive --format=zip --prefix="javafxhotspot-$version/" --output=$archive $commit
           if ($LASTEXITCODE -ne 0) {
             throw "Could not create a clean release archive for '$tag'."
           }
