@@ -47,7 +47,10 @@ if ($hasManagedPathMetadata) {
     $managedFxPath = (Get-Content -LiteralPath $managedPathToFxFile -Raw).Trim()
     if ($managedFxPath -and (Test-PathEntryEquals -PathEntry $userFxPath -Directory $managedFxPath)) {
         if (Test-Path -LiteralPath $previousPathToFxFile -PathType Leaf) {
-            $restoreUserFxPath = (Get-Content -LiteralPath $previousPathToFxFile -Raw).Trim()
+            $previousFxValue = Get-Content -LiteralPath $previousPathToFxFile -Raw
+            if (-not [string]::IsNullOrWhiteSpace($previousFxValue)) {
+                $restoreUserFxPath = $previousFxValue.Trim()
+            }
         }
     }
 }

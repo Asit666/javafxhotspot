@@ -156,6 +156,28 @@ try {
     New-Item -ItemType Directory -Path $bin, $sdkLib -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $bin 'marker.txt') -Value 'test'
     $env:PATH = $bin + ';' + $previousPath
+    $env:PATH_TO_FX = $sdkLib
+    [Environment]::SetEnvironmentVariable('Path', $bin + ';C:\Keep', 'User')
+    [Environment]::SetEnvironmentVariable('PATH_TO_FX', $sdkLib, 'User')
+    Set-Content -LiteralPath (Join-Path $installRoot 'managed-path-to-fx.txt') -Value $sdkLib -NoNewline
+    [System.IO.File]::WriteAllText((Join-Path $installRoot 'previous-path-to-fx.txt'), '')
+    $scriptPath = (Join-Path $repositoryRoot 'uninstall.ps1').Replace("'", "''")
+    $isolatedHome = $tempRoot.Replace("'", "''")
+    $emptyMetadataOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command (
+        "Set-Variable -Name HOME -Scope Global -Value '$isolatedHome' -Force; & '$scriptPath'") 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Uninstaller failed when previous-path-to-fx.txt was empty: $($emptyMetadataOutput -join ' ')"
+    }
+    if (Test-Path -LiteralPath $installRoot) {
+        throw 'Uninstaller did not remove the installation after handling an empty previous PATH_TO_FX value.'
+    }
+    if ([Environment]::GetEnvironmentVariable('PATH_TO_FX', 'User')) {
+        throw 'Uninstaller did not clear the managed PATH_TO_FX after handling empty previous metadata.'
+    }
+
+    New-Item -ItemType Directory -Path $bin, $sdkLib -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $bin 'marker.txt') -Value 'test'
+    $env:PATH = $bin + ';' + $previousPath
     $customSdk = Join-Path $tempRoot 'custom-swing-sdk\lib'
     $env:PATH_TO_FX = $customSdk
     [Environment]::SetEnvironmentVariable('Path', $bin + ';C:\Keep', 'User')
