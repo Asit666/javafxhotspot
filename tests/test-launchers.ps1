@@ -61,6 +61,7 @@ exit /b %JAVAFX_LAUNCHER_TEST_EXIT%
     }
 
     Write-Host 'PowerShell 7 fallback launcher tests passed.'
+    $global:LASTEXITCODE = 0
 } finally {
     $env:PATH = $previousPath
     $env:SystemRoot = $previousSystemRoot

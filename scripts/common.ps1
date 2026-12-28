@@ -107,7 +107,10 @@ function Get-JavaToolInfo {
     $command = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1
     if (-not $command) {
-        throw "Could not find '$Name' on PATH. Install a JDK and ensure its bin folder is on PATH."
+        if (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
+            throw "Could not find '$Name' on PATH. JAVA_HOME is set to '$env:JAVA_HOME'; verify it points to the actual JDK root (not an example path or its bin folder), confirm '$env:JAVA_HOME\bin\$Name.exe' exists, and add '$env:JAVA_HOME\bin' to PATH."
+        }
+        throw "Could not find '$Name' on PATH. Install a JDK and ensure its bin folder is on PATH. If JAVA_HOME is set, verify that it points to the actual JDK installation directory."
     }
 
     $previousErrorAction = $ErrorActionPreference
@@ -143,6 +146,77 @@ function Get-JavaToolInfo {
         Major       = [int] $majorMatch.Groups['major'].Value
         VersionText = $versionText
     }
+}
+
+function Test-JdkInstallation {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
+        return $false
+    }
+
+    foreach ($tool in @('java', 'javac')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Path "bin\$tool.exe") -PathType Leaf) -and
+            -not (Test-Path -LiteralPath (Join-Path $Path "bin\$tool.cmd") -PathType Leaf)) {
+            return $false
+        }
+    }
+    $true
+}
+
+function Initialize-JdkCommandPath {
+    $java = Get-Command java -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    $javac = Get-Command javac -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($java -and $javac) {
+        return
+    }
+
+    $jdkHome = $null
+    if (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
+        if (Test-JdkInstallation -Path $env:JAVA_HOME) {
+            $jdkHome = $env:JAVA_HOME
+        } else {
+            return
+        }
+    } else {
+        $searchRoots = @()
+        if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+            $searchRoots += @(
+                (Join-Path $env:ProgramFiles 'Eclipse Adoptium'),
+                (Join-Path $env:ProgramFiles 'Java'),
+                (Join-Path $env:ProgramFiles 'Microsoft')
+            )
+        }
+
+        $jdkHomes = @(
+            foreach ($searchRoot in $searchRoots) {
+                if (Test-Path -LiteralPath $searchRoot -PathType Container) {
+                    Get-ChildItem -LiteralPath $searchRoot -Directory -ErrorAction Stop |
+                        Where-Object { Test-JdkInstallation -Path $_.FullName } |
+                        ForEach-Object { $_.FullName }
+                }
+            }
+        )
+
+        if ($jdkHomes.Count -gt 1) {
+            throw "Multiple JDKs were found under standard installation folders, so a complete JDK could not be selected safely: $($jdkHomes -join '; '). Set JAVA_HOME to the JDK you want to use, then retry."
+        }
+        if ($jdkHomes.Count -eq 1) {
+            $jdkHome = $jdkHomes[0]
+        } else {
+            return
+        }
+    }
+
+    $jdkBin = Join-Path $jdkHome 'bin'
+    $env:JAVA_HOME = $jdkHome
+    $env:PATH = $jdkBin + ';' + $env:PATH
+    Write-Host "Using JDK found at '$jdkHome' for this process."
 }
 
 function Get-CompatibleJavaFxRelease {
@@ -182,6 +256,7 @@ function Get-CompatibleJavaFxRelease {
 }
 
 function Get-CurrentJdk {
+    Initialize-JdkCommandPath
     $java = Get-JavaToolInfo -Name java
     $javac = Get-JavaToolInfo -Name javac
     if ($java.Major -ne $javac.Major) {

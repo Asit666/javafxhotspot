@@ -4,10 +4,15 @@ $ErrorActionPreference = 'Stop'
 
 $fakeJdkBin = Join-Path ([System.IO.Path]::GetTempPath()) ("javafxhotspot fake jdk-" + [guid]::NewGuid().ToString('N'))
 $fakeJdkLog = Join-Path $fakeJdkBin 'version-arguments.txt'
+$missingJdkBin = Join-Path ([System.IO.Path]::GetTempPath()) ("javafxhotspot missing jdk-" + [guid]::NewGuid().ToString('N'))
+$fakeProgramFiles = Join-Path ([System.IO.Path]::GetTempPath()) ("javafxhotspot jdk discovery-" + [guid]::NewGuid().ToString('N'))
+$partialJdkBin = $null
 $previousPath = $env:PATH
+$previousJavaHome = $env:JAVA_HOME
+$previousProgramFiles = $env:ProgramFiles
 $previousFakeVersion = $env:JAVA_FAKE_VERSION
 try {
-    New-Item -ItemType Directory -Path $fakeJdkBin -Force | Out-Null
+    New-Item -ItemType Directory -Path $fakeJdkBin, $missingJdkBin, $fakeProgramFiles -Force | Out-Null
     @"
 @echo off
 echo %1>>"$fakeJdkLog"
@@ -45,11 +50,91 @@ exit /b 0
     if ($queriedArguments.Count -ne 4 -or @($queriedArguments | Where-Object { $_ -ne '-version' }).Count -gt 0) {
         throw "JDK detection must use the backward-compatible -version option. Observed: $($queriedArguments -join ', ')"
     }
+
+    $env:PATH = $missingJdkBin
+    $env:JAVA_HOME = 'C:\Path\To\Your\JDK'
+    $missingJavaError = $null
+    try {
+        Get-JavaToolInfo -Name java | Out-Null
+    } catch {
+        $missingJavaError = $_.Exception.Message
+    }
+    if ($missingJavaError -notlike "*JAVA_HOME is set to '$env:JAVA_HOME'*actual JDK root*" -or
+        $missingJavaError -notlike '*add*to PATH*') {
+        throw "Missing-JDK error did not explain how to fix JAVA_HOME and PATH: $missingJavaError"
+    }
+
+    $detectedJdkHome = Join-Path $fakeProgramFiles 'Eclipse Adoptium\jdk-21-test'
+    $detectedJdkBin = Join-Path $detectedJdkHome 'bin'
+    New-Item -ItemType Directory -Path $detectedJdkBin -Force | Out-Null
+    @'
+@echo off
+if "%1"=="-XshowSettings:properties" (
+  echo     os.arch = amd64 1>&2
+)
+echo openjdk version "21.0.2" 1>&2
+exit /b 0
+'@ | Set-Content -LiteralPath (Join-Path $detectedJdkBin 'java.cmd') -Encoding ASCII
+    @'
+@echo off
+echo javac 21.0.2 1>&2
+exit /b 0
+'@ | Set-Content -LiteralPath (Join-Path $detectedJdkBin 'javac.cmd') -Encoding ASCII
+
+    $env:ProgramFiles = $fakeProgramFiles
+    $env:PATH = $missingJdkBin
+    $env:JAVA_HOME = $null
+    $detectedJdk = Get-CurrentJdk
+    if ($detectedJdk.Major -ne 21 -or
+        $detectedJdk.Java.Path -notlike "$detectedJdkBin*" -or
+        $env:JAVA_HOME -ne $detectedJdkHome -or
+        ($env:PATH -split ';')[0] -ne $detectedJdkBin) {
+        throw "Unique Temurin JDK discovery did not initialize this process correctly: $($detectedJdk | Out-String)"
+    }
+
+    $partialJdkBin = Join-Path ([System.IO.Path]::GetTempPath()) ("javafxhotspot partial jdk path-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $partialJdkBin -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $detectedJdkBin 'java.cmd') -Destination $partialJdkBin
+    $env:PATH = $partialJdkBin
+    $env:JAVA_HOME = $null
+    $detectedPartialJdk = Get-CurrentJdk
+    if ($detectedPartialJdk.Java.Path -notlike "$detectedJdkBin*" -or
+        $detectedPartialJdk.Javac.Path -notlike "$detectedJdkBin*") {
+        throw 'A partial PATH JDK was not replaced by the unique complete JDK installation.'
+    }
+
+    $secondJdkBin = Join-Path $fakeProgramFiles 'Java\jdk-17-test\bin'
+    New-Item -ItemType Directory -Path $secondJdkBin -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $secondJdkBin 'java.cmd') -Value '@echo off' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $secondJdkBin 'javac.cmd') -Value '@echo off' -Encoding ASCII
+    $env:PATH = $partialJdkBin
+    $env:JAVA_HOME = $null
+    $multipleJdkError = $null
+    try {
+        Get-CurrentJdk | Out-Null
+    } catch {
+        $multipleJdkError = $_.Exception.Message
+    }
+    if ($multipleJdkError -notlike '*multiple JDKs were found*complete JDK could not be selected safely*Set JAVA_HOME*' -or
+        $env:PATH -ne $partialJdkBin -or $env:JAVA_HOME) {
+        throw "Ambiguous JDK discovery did not fail safely: $multipleJdkError"
+    }
 } finally {
     $env:PATH = $previousPath
+    $env:JAVA_HOME = $previousJavaHome
+    $env:ProgramFiles = $previousProgramFiles
     $env:JAVA_FAKE_VERSION = $previousFakeVersion
     if (Test-Path -LiteralPath $fakeJdkBin) {
         Remove-Item -LiteralPath $fakeJdkBin -Recurse -Force
+    }
+    if (Test-Path -LiteralPath $missingJdkBin) {
+        Remove-Item -LiteralPath $missingJdkBin -Recurse -Force
+    }
+    if (Test-Path -LiteralPath $fakeProgramFiles) {
+        Remove-Item -LiteralPath $fakeProgramFiles -Recurse -Force
+    }
+    if ($partialJdkBin -and (Test-Path -LiteralPath $partialJdkBin)) {
+        Remove-Item -LiteralPath $partialJdkBin -Recurse -Force
     }
 }
 

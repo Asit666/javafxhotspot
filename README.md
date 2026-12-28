@@ -7,7 +7,9 @@ or another IDE terminal.
 ## Requirements
 
 - Windows 10/11, x64
-- JDK 11 or newer, with both `java` and `javac` available on `PATH`.
+- JDK 11 or newer. If neither `java` nor `javac` is on `PATH`, the installer
+  and JavaFX commands can auto-detect one JDK in standard Temurin, Oracle, or
+  Microsoft installation folders for that process only.
   JDK 11 selects legacy JavaFX 17.0.21; JavaFX 17 reached LTS end-of-support in
   October 2026. JDK 17 or newer is recommended for maintained JavaFX releases.
 - An internet connection for the initial installation and `javafxupdate`
@@ -24,16 +26,49 @@ java -version
 javac -version
 ```
 
-If either command is missing, install a JDK (17 or newer is recommended) or
-add its `bin` directory to `PATH`, then open a new PowerShell window and retry.
-To test a JDK for only the current window, set `$env:JAVA_HOME` to the actual
-JDK installation directory and prepend its `bin` directory:
+If either command is missing, Temurin may be installed without its `bin`
+directory on `PATH`. When exactly one JDK is found under a standard Temurin,
+Oracle, or Microsoft installation folder, JavaFX Hotspot detects it and adds
+its `bin` directory only to the current installer or command process; it does
+not change the persistent Windows PATH. If multiple JDKs are found, select the
+one you want by setting `JAVA_HOME` and adding its `bin` directory to PATH.
+For a standard Temurin MSI installation, list valid JDKs in the default
+installation folder:
 
 ```powershell
-$env:JAVA_HOME = 'C:\Path\To\Your\JDK'
+Get-ChildItem -LiteralPath (Join-Path $env:ProgramFiles 'Eclipse Adoptium') `
+  -Directory -ErrorAction SilentlyContinue |
+  Where-Object {
+    (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\java.exe')) -and
+    (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\javac.exe'))
+  } |
+  Select-Object -ExpandProperty FullName
+```
+
+If you want to configure `JAVA_HOME` explicitly, set it to the exact directory
+printed above (not `C:\Path\To\Your\JDK`, which is only an example), then add
+its `bin` directory to this PowerShell window's `PATH`:
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-<exact-installed-folder>'
+if (-not (Test-Path -LiteralPath (Join-Path $env:JAVA_HOME 'bin\java.exe')) -or
+    -not (Test-Path -LiteralPath (Join-Path $env:JAVA_HOME 'bin\javac.exe'))) {
+  throw "JAVA_HOME is not the root of a JDK containing java.exe and javac.exe: $env:JAVA_HOME"
+}
 $env:Path = (Join-Path $env:JAVA_HOME 'bin') + ';' + $env:Path
 Get-Command java, javac -CommandType Application
+java -version
+javac -version
 ```
+
+Replace the sample `JAVA_HOME` value with the exact path from the listing; do
+not type the angle-bracketed text literally. If you previously set the example
+path in this PowerShell window, clear it with `$env:JAVA_HOME = $null` and retry;
+a single JDK in a standard installation folder will then be auto-detected. If
+the listing is empty, the JDK may have been installed to a custom location or
+only extracted from an archive; set `JAVA_HOME` to that actual installation
+directory and add its `bin` folder to PATH. JavaFX Hotspot does not persist
+JDK environment changes.
 
 JavaFX versions and their minimum JDK versions are maintained in
 [`javafx-versions.json`](javafx-versions.json). JavaFX SDKs are downloaded only
@@ -416,10 +451,12 @@ own IDE configuration.
 
 ## JDK compatibility
 
-The installer uses the active `java` and `javac` commands. It stops with a
-clear error if no JDK is found, the tools are from different JDK versions, the
-architecture is unsupported, or the JDK is older than the compatibility table.
-It does not silently install or switch JDKs.
+The installer uses `java` and `javac` from PATH, or auto-detects a single JDK in
+standard installation folders when neither command is on PATH. It stops with a
+clear error if no JDK is found, multiple JDKs make automatic selection
+ambiguous, the tools are from different JDK versions, the architecture is
+unsupported, or the JDK is older than the compatibility table. It does not
+install or switch JDKs or persist JDK environment changes.
 
 If you change JDK versions later, run the installer again to select the
 matching JavaFX SDK.
@@ -429,17 +466,23 @@ matching JavaFX SDK.
 The uninstaller is a repository script, not a `javafxuninstall` command.
 Download and extract the repository ZIP if it is not already available. In the
 same PowerShell window where you bootstrapped or installed from a ZIP, run it
-using that extraction's `$repo` folder variable:
+using that extraction's `$repo` folder variable. PowerShell variables are not
+preserved in a new window; if `$repo` is empty, assign it again to the actual
+extracted repository folder before running the uninstaller. For the ZIP
+instructions above, that folder is:
 
 ```powershell
+$repo = Join-Path $HOME 'javafxhotspot-download\javafxhotspot-main'
+if (-not (Test-Path -LiteralPath (Join-Path $repo 'uninstall.ps1'))) {
+  throw "Set `$repo to the extracted repository folder containing uninstall.ps1; not found: $repo"
+}
 $powershell = (Get-Process -Id $PID).Path
 & $powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'uninstall.ps1')
 ```
 
-For example, if you used a different extraction directory, set `$repo` to that
-directory's `javafxhotspot-main` folder first. Do not assume it is
-`$HOME\javafxhotspot-download\javafxhotspot-main`; use the actual `$folder`
-value you used when downloading.
+If you used a different extraction directory, change the assigned path to that
+directory's `javafxhotspot-main` folder. The uninstaller does not require Java
+or a JDK.
 
 The uninstaller removes JavaFX Hotspot's own install folder and SDK, duplicate
 user PATH entries for its commands, and user `PATH_TO_FX` values pointing
