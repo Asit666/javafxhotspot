@@ -4,6 +4,7 @@ $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $updaterPath = Join-Path $repositoryRoot 'bin\javafxupdate-impl.ps1'
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) (
     'javafxhotspot updater test-' + [guid]::NewGuid().ToString('N'))
+$updaterSource = Get-Content -LiteralPath $updaterPath -Raw
 $sourceRoot = Join-Path $tempRoot 'source\javafxhotspot-main'
 $archivePath = Join-Path $tempRoot 'mock-repository.zip'
 $markerPath = Join-Path $tempRoot 'installer-ran.txt'
@@ -14,6 +15,10 @@ $updaterCommandText = Get-Content -LiteralPath (Join-Path $repositoryRoot 'bin\j
 if ($updaterCommandText -notmatch 'javafxhotspot-update-' -or
     $updaterCommandText -notmatch 'copy /y "%~dp0javafxupdate-impl\.ps1"') {
     throw 'The updater launcher must copy its PowerShell implementation to a temporary file before execution.'
+}
+if (-not $updaterSource.Contains("Join-Path `$PSHOME 'pwsh.exe'") -or
+    -not $updaterSource.Contains("Join-Path `$PSHOME 'powershell.exe'")) {
+    throw 'The updater must relaunch using the executable for the current PowerShell edition.'
 }
 
 try {

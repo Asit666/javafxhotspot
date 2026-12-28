@@ -15,6 +15,25 @@ or another IDE terminal.
 The installer checks that `java` and `javac` use the same JDK version, checks
 the JDK architecture, selects a compatible JavaFX release, and verifies the
 SDK's SHA-256 checksum against the checksum published by Gluon.
+JavaFX Hotspot does not install a JDK. Before running the installer, verify
+that both JDK tools are available in the current PowerShell session:
+
+```powershell
+Get-Command java, javac -CommandType Application
+java -version
+javac -version
+```
+
+If either command is missing, install a JDK (17 or newer is recommended) or
+add its `bin` directory to `PATH`, then open a new PowerShell window and retry.
+To test a JDK for only the current window, set `$env:JAVA_HOME` to the actual
+JDK installation directory and prepend its `bin` directory:
+
+```powershell
+$env:JAVA_HOME = 'C:\Path\To\Your\JDK'
+$env:Path = (Join-Path $env:JAVA_HOME 'bin') + ';' + $env:Path
+Get-Command java, javac -CommandType Application
+```
 
 JavaFX versions and their minimum JDK versions are maintained in
 [`javafx-versions.json`](javafx-versions.json). JavaFX SDKs are downloaded only
@@ -43,7 +62,8 @@ if (Test-Path -LiteralPath $repo) {
 }
 git clone https://github.com/Asit666/javafxhotspot.git $repo
 if ($LASTEXITCODE -ne 0) { throw 'Could not clone JavaFX Hotspot; installation was not started.' }
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install.ps1')
+$powershell = (Get-Process -Id $PID).Path
+& $powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'JavaFX Hotspot installation failed.' }
 ```
 
@@ -56,7 +76,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $repo '.git'))) {
 }
 git -C $repo pull --ff-only
 if ($LASTEXITCODE -ne 0) { throw 'Could not update the existing clone; installation was not started.' }
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install.ps1')
+$powershell = (Get-Process -Id $PID).Path
+& $powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'JavaFX Hotspot installation failed.' }
 ```
 
@@ -73,7 +94,8 @@ Invoke-WebRequest -UseBasicParsing `
   -OutFile $zip
 Expand-Archive -LiteralPath $zip -DestinationPath $folder -Force
 $repo = Join-Path $folder 'javafxhotspot-main'
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install.ps1')
+$powershell = (Get-Process -Id $PID).Path
+& $powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'JavaFX Hotspot installation failed.' }
 ```
 
@@ -88,9 +110,12 @@ and extract it. Then open PowerShell in the extracted `javafxhotspot-main`
 folder (the folder containing `install.ps1`) and run:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+$powershell = (Get-Process -Id $PID).Path
+& $powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
+The current PowerShell host executable is used directly, so this works from
+Windows PowerShell and PowerShell 7 without relying on `PATH`.
 If you use the relative command `.\install.ps1`, first use `Set-Location` to
 move to the extracted repository folder. The full-path commands above also work
 from `C:\Windows\System32`.
@@ -144,7 +169,8 @@ Invoke-WebRequest -UseBasicParsing `
   -OutFile $zip
 Expand-Archive -LiteralPath $zip -DestinationPath $folder -Force
 $repo = Join-Path $folder 'javafxhotspot-main'
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install.ps1')
+$powershell = (Get-Process -Id $PID).Path
+& $powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'JavaFX Hotspot bootstrap installation failed.' }
 ```
 
@@ -406,7 +432,8 @@ same PowerShell window where you bootstrapped or installed from a ZIP, run it
 using that extraction's `$repo` folder variable:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'uninstall.ps1')
+$powershell = (Get-Process -Id $PID).Path
+& $powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'uninstall.ps1')
 ```
 
 For example, if you used a different extraction directory, set `$repo` to that
@@ -447,10 +474,12 @@ The clean release ZIP intentionally excludes `tests/`, including
 available in a Git clone or source checkout that includes the tests directory:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-version-mapping.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-install-rollback.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-ide-setup.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-update.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-uninstall.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-commands.ps1
+$powershell = (Get-Process -Id $PID).Path
+& $powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-version-mapping.ps1
+& $powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-install-rollback.ps1
+& $powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-ide-setup.ps1
+& $powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-update.ps1
+& $powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-uninstall.ps1
+& $powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-commands.ps1
+& $powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-launchers.ps1
 ```

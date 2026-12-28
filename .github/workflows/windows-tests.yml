@@ -52,6 +52,9 @@ jobs:
       - name: Test compile and run commands
         shell: pwsh
         run: ./tests/test-commands.ps1
+      - name: Test PowerShell command launchers
+        shell: pwsh
+        run: ./tests/test-launchers.ps1
       - name: Install SDK and smoke-test commands
         shell: pwsh
         run: |

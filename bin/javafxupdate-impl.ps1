@@ -25,7 +25,15 @@ if ($shouldUseHelper) {
     Copy-Item -LiteralPath $PSCommandPath -Destination $helperScript -Force
     try {
         $env:JAVAFX_HOTSPOT_UPDATE_HELPER = '1'
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $helperScript
+        $powerShellExecutable = if ($PSVersionTable.PSEdition -eq 'Core') {
+            Join-Path $PSHOME 'pwsh.exe'
+        } else {
+            Join-Path $PSHOME 'powershell.exe'
+        }
+        if (-not (Test-Path -LiteralPath $powerShellExecutable -PathType Leaf)) {
+            throw "Could not find the current PowerShell executable at '$powerShellExecutable'."
+        }
+        & $powerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $helperScript
         exit $LASTEXITCODE
     } finally {
         $env:JAVAFX_HOTSPOT_UPDATE_HELPER = $null
