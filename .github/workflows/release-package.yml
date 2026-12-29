@@ -129,7 +129,8 @@ jobs:
           } finally {
             $rsa.Dispose()
           }
-          gh release upload $env:RELEASE_TAG $archive "$archive.sig" --clobber
+          gh release upload $env:RELEASE_TAG $archive "$archive.sig" `
+            --repo Asit666/javafxhotspot --clobber
           if ($LASTEXITCODE -ne 0) {
             throw "Could not attach the signed archive to release '$env:RELEASE_TAG'."
           }
