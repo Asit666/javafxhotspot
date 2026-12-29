@@ -492,25 +492,37 @@ matching JavaFX SDK.
 ## Uninstall
 
 The uninstaller is a repository script, not a `javafxuninstall` command.
-Download and extract the repository ZIP if it is not already available. In the
-same PowerShell window where you bootstrapped or installed from a ZIP, run it
-using that extraction's `$repo` folder variable. PowerShell variables are not
-preserved in a new window; if `$repo` is empty, assign it again to the actual
-extracted repository folder before running the uninstaller. For the ZIP
-instructions above, that folder is:
+Run this in PowerShell. It checks the usual Git clone and ZIP extraction
+locations, so it works from a new PowerShell window too:
 
 ```powershell
-$repo = Join-Path $HOME 'javafxhotspot-download\javafxhotspot-main'
-if (-not (Test-Path -LiteralPath (Join-Path $repo 'uninstall.ps1'))) {
-  throw "Set `$repo to the extracted repository folder containing uninstall.ps1; not found: $repo"
+$repoCandidates = @(
+  (Join-Path $HOME 'javafxhotspot'),
+  (Join-Path $HOME 'javafxhotspot-download\javafxhotspot-main'),
+  (Join-Path $HOME 'javafxhotspot-download-fresh\javafxhotspot-main'),
+  (Join-Path $HOME 'javafxhotspot-bootstrap\javafxhotspot-main'),
+  (Join-Path $HOME 'javafxhotspot-uninstall\javafxhotspot-main')
+)
+$repo = $null
+foreach ($candidate in $repoCandidates) {
+  if ((Test-Path -LiteralPath (Join-Path $candidate 'uninstall.ps1') -PathType Leaf) -and
+      (Test-Path -LiteralPath (Join-Path $candidate 'scripts\common.ps1') -PathType Leaf)) {
+    $repo = $candidate
+    break
+  }
+}
+if (-not $repo) {
+  throw "Could not find the repository. Set `$repo to the folder containing uninstall.ps1 and scripts\common.ps1, then run the last two lines again."
 }
 $powershell = (Get-Process -Id $PID).Path
 & $powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'uninstall.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'JavaFX Hotspot uninstall failed; see the error above.' }
 ```
 
-If you used a different extraction directory, change the assigned path to that
-directory's `javafxhotspot-main` folder. The uninstaller does not require Java
-or a JDK.
+If you extracted the ZIP to a different location, add its
+`javafxhotspot-main` folder to `$repoCandidates`, or set `$repo` directly to
+that folder and run the final two commands. The uninstaller does not require
+Java or a JDK.
 
 The uninstaller removes JavaFX Hotspot's own install folder and SDK, duplicate
 user PATH entries for its commands, and user `PATH_TO_FX` values pointing
