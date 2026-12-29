@@ -1,5 +1,24 @@
 Set-StrictMode -Version Latest
 
+function Get-Sha256FileHash {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $Path
+    )
+
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $algorithm = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            $algorithm.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 function Publish-EnvironmentChange {
     if (-not ('JavaFxHotspotEnvironment' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -459,7 +478,7 @@ function Test-JavaFxSdkJarIntegrityMetadata {
                 $failures.Add("$jarName is missing")
                 continue
             }
-            $actualHash = (Get-FileHash -LiteralPath $jarPath -Algorithm SHA256 -ErrorAction Stop).Hash
+            $actualHash = Get-Sha256FileHash -Path $jarPath
             if ($actualHash -cne $expectedHashProperty.Value.ToUpperInvariant()) {
                 $failures.Add("$jarName hash does not match")
             }
@@ -476,7 +495,7 @@ function Test-JavaFxSdkJarIntegrityMetadata {
                 $failures.Add("$libraryName is missing")
                 continue
             }
-            $actualHash = (Get-FileHash -LiteralPath $libraryPath -Algorithm SHA256 -ErrorAction Stop).Hash
+            $actualHash = Get-Sha256FileHash -Path $libraryPath
             if ($actualHash -cne $expectedHashProperty.Value.ToUpperInvariant()) {
                 $failures.Add("$libraryName hash does not match")
             }

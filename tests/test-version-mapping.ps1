@@ -13,6 +13,12 @@ $previousProgramFiles = $env:ProgramFiles
 $previousFakeVersion = $env:JAVA_FAKE_VERSION
 try {
     New-Item -ItemType Directory -Path $fakeJdkBin, $missingJdkBin, $fakeProgramFiles -Force | Out-Null
+    $hashProbe = Join-Path $fakeJdkBin 'sha256-probe.txt'
+    [System.IO.File]::WriteAllText($hashProbe, 'abc', (New-Object System.Text.UTF8Encoding($false)))
+    if ((Get-Sha256FileHash -Path $hashProbe) -ne
+        'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') {
+        throw 'SHA-256 file hashing returned an unexpected digest.'
+    }
     @"
 @echo off
 echo %1>>"$fakeJdkLog"

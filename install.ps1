@@ -132,7 +132,7 @@ if ($invalidInstalledJars.Count -gt 0 -or $invalidInstalledLibraries.Count -gt 0
             throw "Gluon did not return a valid SHA-256 checksum for $archiveName."
         }
 
-        $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+        $actualHash = Get-Sha256FileHash -Path $archivePath
         if ($actualHash -ne $checksumMatch.Groups[1].Value.ToUpperInvariant()) {
             throw "The JavaFX SDK checksum did not match. The downloaded archive was not installed."
         }
@@ -329,7 +329,7 @@ $utf8WithoutBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($stagedSdkVersion, $release.version, $utf8WithoutBom)
 $integrityJars = [ordered]@{}
 foreach ($jarName in $requiredSdkJars) {
-    $integrityJars[$jarName] = (Get-FileHash -LiteralPath (Join-Path $sdkLib $jarName) -Algorithm SHA256).Hash
+    $integrityJars[$jarName] = Get-Sha256FileHash -Path (Join-Path $sdkLib $jarName)
 }
 $sdkIntegrity = [ordered]@{
     Version = $release.version
@@ -337,9 +337,8 @@ $sdkIntegrity = [ordered]@{
     NativeLibraries = [ordered]@{}
 }
 foreach ($libraryName in $requiredSdkNativeLibraries) {
-    $sdkIntegrity.NativeLibraries[$libraryName] = (
-        Get-FileHash -LiteralPath (Join-Path $sdkRoot ("bin\" + $libraryName)) -Algorithm SHA256
-    ).Hash
+    $sdkIntegrity.NativeLibraries[$libraryName] = Get-Sha256FileHash -Path (
+        Join-Path $sdkRoot ("bin\" + $libraryName))
 }
 $archiveSha256 = if ($verifiedArchiveSha256) {
     $verifiedArchiveSha256
