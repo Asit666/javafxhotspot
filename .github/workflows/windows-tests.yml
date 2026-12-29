@@ -5,6 +5,39 @@ on:
   pull_request:
 
 jobs:
+  powershell-hosts:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse PowerShell scripts
+        shell: powershell
+        run: |
+          $errors = @()
+          Get-ChildItem -Path . -Filter '*.ps1' -File -Recurse |
+            ForEach-Object {
+              $tokens = $null
+              $parseErrors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile(
+                $_.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+              $errors += $parseErrors
+            }
+          if ($errors.Count -gt 0) {
+            $errors | Format-List
+            exit 1
+          }
+      - name: Test JDK selection
+        shell: powershell
+        run: ./tests/test-version-mapping.ps1
+      - name: Test IDE paths and project configuration
+        shell: powershell
+        run: ./tests/test-ide-setup.ps1
+      - name: Test compile and run command arguments
+        shell: powershell
+        run: ./tests/test-commands.ps1
+      - name: Test PowerShell launchers
+        shell: powershell
+        run: ./tests/test-launchers.ps1
+
   compatibility:
     runs-on: windows-latest
     strategy:

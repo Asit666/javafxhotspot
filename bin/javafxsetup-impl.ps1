@@ -86,7 +86,9 @@ function ConvertFrom-JsonWithComments {
         [Parameter(Mandatory = $true)]
         [string] $JsonText,
 
-        [ref] $HadJsoncSyntax = $null
+        [ref] $HadJsoncSyntax = $null,
+
+        [System.Collections.Generic.List[string]] $PreservedComments = $null
     )
 
     $withoutComments = New-Object System.Text.StringBuilder
@@ -135,11 +137,25 @@ function ConvertFrom-JsonWithComments {
 
         if ($character -eq '/' -and $nextCharacter -eq '/') {
             if ($HadJsoncSyntax) { $HadJsoncSyntax.Value = $true }
+            $commentEnd = $index + 2
+            while ($commentEnd -lt $JsonText.Length -and
+                $JsonText[$commentEnd] -ne "`r" -and $JsonText[$commentEnd] -ne "`n") {
+                $commentEnd++
+            }
+            if ($null -ne $PreservedComments) {
+                $PreservedComments.Add($JsonText.Substring($index, $commentEnd - $index))
+            }
             [void] $withoutComments.Append('  ')
             $index++
             $lineComment = $true
         } elseif ($character -eq '/' -and $nextCharacter -eq '*') {
             if ($HadJsoncSyntax) { $HadJsoncSyntax.Value = $true }
+            $commentEnd = $JsonText.IndexOf('*/', $index + 2, [System.StringComparison]::Ordinal)
+            if ($commentEnd -ge 0) {
+                if ($null -ne $PreservedComments) {
+                    $PreservedComments.Add($JsonText.Substring($index, $commentEnd + 2 - $index))
+                }
+            }
             [void] $withoutComments.Append('  ')
             $index++
             $blockComment = $true
@@ -154,7 +170,6 @@ function ConvertFrom-JsonWithComments {
     if ($blockComment) {
         throw 'Unterminated JSONC block comment.'
     }
-
     $commentFree = $withoutComments.ToString()
     $json = New-Object System.Text.StringBuilder
     $inString = $false
@@ -200,17 +215,19 @@ function Set-VsCodeClassPath {
     $directory = Join-Path $Root '.vscode'
     $path = Join-Path $directory 'settings.json'
     $settings = [pscustomobject]@{}
+    $preservedComments = [System.Collections.Generic.List[string]]::new()
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         $settingsText = Get-Content -LiteralPath $path -Raw
         if (-not [string]::IsNullOrWhiteSpace($settingsText)) {
             $hadJsoncSyntax = $false
             try {
-                $settings = ConvertFrom-JsonWithComments -JsonText $settingsText -HadJsoncSyntax ([ref]$hadJsoncSyntax)
+                $settings = ConvertFrom-JsonWithComments -JsonText $settingsText `
+                    -HadJsoncSyntax ([ref]$hadJsoncSyntax) -PreservedComments $preservedComments
             } catch {
                 throw "Could not read '$path' as JSONC. Check its JSON syntax before running javafxsetup. $($_.Exception.Message)"
             }
             if ($hadJsoncSyntax) {
-                Write-Warning "Converting '$path' from JSONC to standard JSON; comments and trailing commas will be removed."
+                Write-Warning "Normalizing '$path' from JSONC. Existing comments are retained at the end of the file; trailing commas and formatting are normalized."
             }
             if ($null -eq $settings -or $settings -is [array] -or $settings -is [string] -or $settings -is [ValueType]) {
                 throw "Expected '$path' to contain a JSON object."
@@ -261,6 +278,9 @@ function Set-VsCodeClassPath {
 
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     $json = ConvertTo-Json -InputObject $settings -Depth 100
+    if ($preservedComments.Count -gt 0) {
+        $json += [Environment]::NewLine + ($preservedComments -join [Environment]::NewLine)
+    }
     [System.IO.File]::WriteAllText(
         $path,
         $json + [Environment]::NewLine,
@@ -405,6 +425,16 @@ function Set-EclipseClassPath {
     Write-ProjectXml -Document $classpath -Path $classpathPath
 }
 
+function ConvertTo-IntelliJJarRootUrl {
+    param([Parameter(Mandatory = $true)][string] $Path)
+
+    $fileUri = ([System.Uri]::new([System.IO.Path]::GetFullPath($Path))).AbsoluteUri
+    if (-not $fileUri.StartsWith('file:///', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Could not convert JavaFX JAR path to an IntelliJ file URL: $Path"
+    }
+    'jar://' + $fileUri.Substring(8) + '!/'
+}
+
 function Set-IntelliJClassPath {
     param([string] $Root, [System.IO.FileInfo[]] $Jars)
 
@@ -424,7 +454,7 @@ function Set-IntelliJClassPath {
     $classes = $library.CreateElement('CLASSES')
     foreach ($jar in $Jars) {
         $jarRootElement = $library.CreateElement('root')
-        $jarRootElement.SetAttribute('url', 'jar://' + $jar.FullName.Replace('\', '/') + '!/')
+        $jarRootElement.SetAttribute('url', (ConvertTo-IntelliJJarRootUrl -Path $jar.FullName))
         $classes.AppendChild($jarRootElement) | Out-Null
     }
     $entry.AppendChild($classes) | Out-Null
@@ -567,7 +597,7 @@ function Set-IntelliJClassPath {
         $classes = $module.CreateElement('CLASSES')
         foreach ($jar in $Jars) {
             $jarRootElement = $module.CreateElement('root')
-            $jarRootElement.SetAttribute('url', 'jar://' + $jar.FullName.Replace('\', '/') + '!/')
+            $jarRootElement.SetAttribute('url', (ConvertTo-IntelliJJarRootUrl -Path $jar.FullName))
             $classes.AppendChild($jarRootElement) | Out-Null
         }
         $moduleLibrary.AppendChild($classes) | Out-Null
@@ -984,7 +1014,7 @@ if ($runIntelliJ) {
                 throw "Module '$($moduleFile.Name)' does not contain the embedded JavaFX Hotspot module library. IntelliJ may be using a different module file."
             }
             foreach ($jar in $jars) {
-                $expectedUrl = 'jar://' + $jar.FullName.Replace('\', '/') + '!/'
+                $expectedUrl = ConvertTo-IntelliJJarRootUrl -Path $jar.FullName
                 if (@($libraryEntry[0].SelectNodes('CLASSES/root') | Where-Object {
                     $_.GetAttribute('url') -eq $expectedUrl
                 }).Count -ne 1) {

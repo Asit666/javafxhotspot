@@ -92,7 +92,11 @@ foreach ($libraryName in $requiredSdkNativeLibraries) {
 }
 $versionMetadata = Test-JavaFxSdkVersionMetadata -SdkPath $sdkLib -ExpectedVersion $release.version
 $integrityMetadata = Test-JavaFxSdkJarIntegrityMetadata -SdkPath $sdkLib `
-    -ExpectedVersion $release.version -RequiredJars $requiredSdkJars
+    -ExpectedVersion $release.version -RequiredJars $requiredSdkJars `
+    -RequiredNativeLibraries $requiredSdkNativeLibraries
+if (-not $integrityMetadata.Exists) {
+    $invalidInstalledJars += 'javafx-sdk-integrity.json (missing integrity metadata)'
+}
 if ($integrityMetadata.Exists -and -not $integrityMetadata.Matches) {
     $invalidInstalledJars += "javafx-sdk-integrity.json ($($integrityMetadata.Failures -join ', '))"
 }
@@ -330,6 +334,12 @@ foreach ($jarName in $requiredSdkJars) {
 $sdkIntegrity = [ordered]@{
     Version = $release.version
     Jars = $integrityJars
+    NativeLibraries = [ordered]@{}
+}
+foreach ($libraryName in $requiredSdkNativeLibraries) {
+    $sdkIntegrity.NativeLibraries[$libraryName] = (
+        Get-FileHash -LiteralPath (Join-Path $sdkRoot ("bin\" + $libraryName)) -Algorithm SHA256
+    ).Hash
 }
 $archiveSha256 = if ($verifiedArchiveSha256) {
     $verifiedArchiveSha256

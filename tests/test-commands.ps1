@@ -12,6 +12,7 @@ $resourceDirectory = Join-Path $projectRoot 'src\main\resources\example'
 $javacLog = Join-Path $tempRoot 'javac.txt'
 $javaLog = Join-Path $tempRoot 'java.txt'
 $previousPath = $env:PATH
+$previousJavaHome = $env:JAVA_HOME
 $previousPathToFx = $env:PATH_TO_FX
 $previousUserPathToFx = [Environment]::GetEnvironmentVariable('PATH_TO_FX', 'User')
 $previousOs = $env:OS
@@ -59,6 +60,7 @@ if "%1"=="-version" (
 ) else if "%1"=="-XshowSettings:properties" (
   echo os.arch = amd64
 ) else (
+  echo RAW:%*>>"%JAVAFX_TEST_JAVA_LOG%"
   setlocal enabledelayedexpansion
   set "args="
   :loop
@@ -87,6 +89,7 @@ public class TrapApp {
 '@ | Set-Content -LiteralPath (Join-Path $sourceDirectory 'TrapApp.java') -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $resourceDirectory 'app.css') -Value 'body {}'
     $env:PATH = $fakeJdkBin + ';' + $previousPath
+    $env:JAVA_HOME = Split-Path -Parent $fakeJdkBin
     $env:PATH_TO_FX = $sdkLib
     [Environment]::SetEnvironmentVariable('PATH_TO_FX', $null, 'User')
     $env:JAVAFX_TEST_JAVAC_LOG = $javacLog
@@ -134,13 +137,26 @@ public class TrapApp {
         throw "javafxc left a staging or backup directory behind: $($leftoverDirectories[0].FullName)"
     }
 
-    $runArguments = @('-Xms128m', '-Xmx512m', 'MyApp', '-Xmx-is-an-app-argument')
+    $runArguments = @(
+        '-Ddebug=true',
+        '--enable-preview',
+        '--add-opens',
+        'java.base/java.lang=ALL-UNNAMED',
+        '-Xms128m',
+        '-Xmx512m',
+        'MyApp',
+        '-Xmx-is-an-app-argument'
+    )
     & (Join-Path $repositoryRoot 'bin\javafx-impl.ps1') @runArguments
     if ($LASTEXITCODE -ne 0) {
         throw 'javafx failed in the command-level test.'
     }
     $javaArguments = Get-Content -LiteralPath $javaLog -Raw
-    if ($javaArguments -notmatch '<-Xms128m>' -or
+    $rawJavaArguments = @($javaArguments -split "`r?`n" | Where-Object { $_ -like 'RAW:*' })[-1]
+    if ($rawJavaArguments -notlike '*-Ddebug=true*' -or
+        $javaArguments -notmatch '<--enable-preview>' -or
+        $rawJavaArguments -notlike '*--add-opens java.base/java.lang=ALL-UNNAMED*' -or
+        $javaArguments -notmatch '<-Xms128m>' -or
         $javaArguments -notmatch '<-Xmx512m>' -or
         $javaArguments -notmatch '<example\.MyApp>' -or
         $javaArguments -notmatch '<-Xmx-is-an-app-argument>' -or
@@ -170,7 +186,7 @@ public class TrapApp {
     if (-not $corruptLauncherFailure -or
         $corruptLauncherFailure -notlike '*incomplete or damaged*javafx.base.jar*' -or
         (Get-Content -LiteralPath $javaLog -Raw) -cne $previousJavaArguments) {
-        throw 'javafx must reject an unreadable SDK JAR before launching Java.'
+        throw "javafx must reject an unreadable SDK JAR before launching Java. Error='$corruptLauncherFailure'; Java log changed=$((Get-Content -LiteralPath $javaLog -Raw) -cne $previousJavaArguments)"
     }
     New-TestJavaFxJar -Path (Join-Path $sdkLib 'javafx.base.jar') -Version '21.0.13.1'
 
@@ -190,6 +206,7 @@ public class TrapApp {
 } finally {
     Set-Location -LiteralPath $previousLocation
     $env:PATH = $previousPath
+    $env:JAVA_HOME = $previousJavaHome
     $env:PATH_TO_FX = $previousPathToFx
     [Environment]::SetEnvironmentVariable('PATH_TO_FX', $previousUserPathToFx, 'User')
     $env:OS = $previousOs

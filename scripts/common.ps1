@@ -168,22 +168,21 @@ function Test-JdkInstallation {
 }
 
 function Initialize-JdkCommandPath {
-    $java = Get-Command java -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    $javac = Get-Command javac -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($java -and $javac) {
-        return
-    }
-
     $jdkHome = $null
     if (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
-        if (Test-JdkInstallation -Path $env:JAVA_HOME) {
-            $jdkHome = $env:JAVA_HOME
-        } else {
+        if (-not (Test-JdkInstallation -Path $env:JAVA_HOME)) {
+            throw "JAVA_HOME is set to '$env:JAVA_HOME', but that folder does not contain both bin\java.exe and bin\javac.exe. Set JAVA_HOME to the JDK root or clear it to use PATH discovery."
+        }
+        $jdkHome = $env:JAVA_HOME
+    } else {
+        $java = Get-Command java -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        $javac = Get-Command javac -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($java -and $javac) {
             return
         }
-    } else {
+
         $searchRoots = @()
         if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
             $searchRoots += @(
@@ -202,12 +201,15 @@ function Initialize-JdkCommandPath {
                 }
             }
         )
+        $jdkHomes = @($jdkHomes | Select-Object -Unique)
 
         if ($jdkHomes.Count -gt 1) {
             throw "Multiple JDKs were found under standard installation folders, so a complete JDK could not be selected safely: $($jdkHomes -join '; '). Set JAVA_HOME to the JDK you want to use, then retry."
         }
         if ($jdkHomes.Count -eq 1) {
             $jdkHome = $jdkHomes[0]
+        } elseif (-not $java -and -not $javac) {
+            return
         } else {
             return
         }
@@ -259,8 +261,19 @@ function Get-CurrentJdk {
     Initialize-JdkCommandPath
     $java = Get-JavaToolInfo -Name java
     $javac = Get-JavaToolInfo -Name javac
+    $javaBin = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($java.Path))
+    $javacBin = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($javac.Path))
+    if (-not $javaBin.Equals($javacBin, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "The active java command is '$($java.Path)', but javac is '$($javac.Path)'. These tools are not from the same JDK bin folder; set JAVA_HOME or fix PATH so both commands use one JDK."
+    }
     if ($java.Major -ne $javac.Major) {
         throw "The active java command is JDK $($java.Major), but javac is JDK $($javac.Major). Fix PATH so both commands come from the same JDK, then retry."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
+        $configuredJdkBin = [System.IO.Path]::GetFullPath((Join-Path $env:JAVA_HOME 'bin')).TrimEnd('\', '/')
+        if (-not $javaBin.Equals($configuredJdkBin, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "JAVA_HOME is '$env:JAVA_HOME', but the selected tools are in '$javaBin'. Set JAVA_HOME to their JDK or remove the conflicting PATH entries."
+        }
     }
 
     $previousErrorAction = $ErrorActionPreference
@@ -404,7 +417,9 @@ function Test-JavaFxSdkJarIntegrityMetadata {
         [string] $ExpectedVersion,
 
         [Parameter(Mandatory = $true)]
-        [string[]] $RequiredJars
+        [string[]] $RequiredJars,
+
+        [string[]] $RequiredNativeLibraries = @()
     )
 
     $integrityPath = Join-Path (Split-Path -Parent $SdkPath) 'javafx-sdk-integrity.json'
@@ -447,6 +462,23 @@ function Test-JavaFxSdkJarIntegrityMetadata {
             $actualHash = (Get-FileHash -LiteralPath $jarPath -Algorithm SHA256 -ErrorAction Stop).Hash
             if ($actualHash -cne $expectedHashProperty.Value.ToUpperInvariant()) {
                 $failures.Add("$jarName hash does not match")
+            }
+        }
+        foreach ($libraryName in $RequiredNativeLibraries) {
+            $expectedHashProperty = $metadata.NativeLibraries.PSObject.Properties[$libraryName]
+            if (-not $expectedHashProperty -or
+                $expectedHashProperty.Value -notmatch '^(?i)[0-9a-f]{64}$') {
+                $failures.Add("$libraryName hash is missing or invalid")
+                continue
+            }
+            $libraryPath = Join-Path (Join-Path (Split-Path -Parent $SdkPath) 'bin') $libraryName
+            if (-not (Test-Path -LiteralPath $libraryPath -PathType Leaf)) {
+                $failures.Add("$libraryName is missing")
+                continue
+            }
+            $actualHash = (Get-FileHash -LiteralPath $libraryPath -Algorithm SHA256 -ErrorAction Stop).Hash
+            if ($actualHash -cne $expectedHashProperty.Value.ToUpperInvariant()) {
+                $failures.Add("$libraryName hash does not match")
             }
         }
     } catch {
@@ -682,6 +714,28 @@ function Get-JavaFxSdkJars {
         }
         if ($invalidNativeLibraries.Count -gt 0) {
             throw "JavaFX SDK folder '$SdkPath' is incomplete or damaged. Missing or empty required Windows native library/libraries: $($invalidNativeLibraries -join ', '). Reinstall JavaFX Hotspot to repair it."
+        }
+
+        $sdkRoot = Split-Path -Parent $SdkPath
+        $integrityPath = Join-Path $sdkRoot 'javafx-sdk-integrity.json'
+        if (Test-Path -LiteralPath $integrityPath -PathType Leaf) {
+            try {
+                $integrityVersion = (Get-Content -LiteralPath $integrityPath -Raw -ErrorAction Stop |
+                    ConvertFrom-Json -ErrorAction Stop).Version
+                if ([string]::IsNullOrWhiteSpace([string] $integrityVersion)) {
+                    throw 'integrity metadata does not contain a version'
+                }
+                $integrityCheck = Test-JavaFxSdkJarIntegrityMetadata -SdkPath $SdkPath `
+                    -ExpectedVersion $integrityVersion -RequiredJars $requiredJars `
+                    -RequiredNativeLibraries $requiredNativeLibraries
+                if (-not $integrityCheck.Matches) {
+                    throw "integrity metadata verification failed: $($integrityCheck.Failures -join ', ')"
+                }
+            } catch {
+                throw "JavaFX SDK folder '$SdkPath' is incomplete or damaged. $($_.Exception.Message) Reinstall JavaFX Hotspot to repair it."
+            }
+        } elseif ($env:LOCALAPPDATA -and (Test-PathWithinDirectory -Path $SdkPath -Directory (Join-Path $env:LOCALAPPDATA 'JavaFXHotspot\sdk'))) {
+            throw "JavaFX SDK folder '$SdkPath' has no integrity metadata. Reinstall JavaFX Hotspot to repair the managed SDK."
         }
     }
 

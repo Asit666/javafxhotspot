@@ -85,7 +85,9 @@ run.jvmargs=-Xmx512m --module-path "C:/old/javafx-sdk-21.0.1/lib" --add-modules 
         throw 'The javafxsetup command wrapper failed on the second run.'
     }
 
-    $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+    $normalizedSettingsText = Get-Content -LiteralPath $settingsPath -Raw
+    $settingsJson = $normalizedSettingsText -replace '(?m)^// preserve this unrelated setting\r?$', ''
+    $settings = $settingsJson | ConvertFrom-Json
     $libraries = @($settings.'java.project.referencedLibraries')
     $expectedFxPath = $sdkPath.Replace('\', '/') + '/*.jar'
     [xml] $eclipseClasspath = Get-Content -LiteralPath (Join-Path $projectPath '.classpath') -Raw
@@ -103,6 +105,7 @@ run.jvmargs=-Xmx512m --module-path "C:/old/javafx-sdk-21.0.1/lib" --add-modules 
         $settings.'files.encoding' -ne 'utf8' -or
         $settings.'example.url' -ne 'https://example.com/path/*literal*/' -or
         $settings.'example.escaped' -ne 'quote: " slash: \ // /*' -or
+        $normalizedSettingsText -notmatch '// preserve this unrelated setting' -or
         $libraries -notcontains 'libs/example.jar' -or
         $libraries -notcontains $expectedFxPath -or
         @($libraries | Where-Object { $_ -match 'old/javafx-sdk' }).Count -gt 0 -or
@@ -142,7 +145,7 @@ run.jvmargs=-Xmx512m --module-path "C:/old/javafx-sdk-21.0.1/lib" --add-modules 
         $netBeansRuntimeArgs[0] -notmatch [regex]::Escape($sdkPath.Replace('\', '/')) -or
         $netBeansRuntimeArgs[0] -notmatch 'javafx\.controls,javafx\.fxml' -or
         $netBeansRuntimeArgs[0] -match 'old/javafx-sdk') {
-        throw 'javafxsetup did not configure the expected IDE projects while preserving existing settings.'
+        throw 'javafxsetup did not configure the expected IDE projects while preserving existing settings and JSONC comments.'
     }
 
     $netBeansEdgeProject = Join-Path $tempRoot 'netbeans-edge-project'
@@ -267,7 +270,8 @@ run.jvmargs=-Xmx512m --module-path="C:/old/javafx-sdk/lib" --enable-native-acces
         throw "javafxsetup should report the exact missing required JARs when the SDK is incomplete. Actual: $incompleteSdkFailure"
     }
 
-    $quotedSdkPath = Join-Path $tempRoot "quote's-sdk\lib"
+    $unicodeFolderName = 'fa' + [char] 0x00e7 + 'ade'
+    $quotedSdkPath = Join-Path $tempRoot ("quote's #100% " + $unicodeFolderName + '-sdk\lib')
     New-Item -ItemType Directory -Path $quotedSdkPath -Force | Out-Null
     foreach ($jarName in @('javafx.base.jar', 'javafx.controls.jar', 'javafx.fxml.jar', 'javafx.graphics.jar')) {
         New-TestJavaFxJar -Path (Join-Path $quotedSdkPath $jarName)
@@ -288,11 +292,19 @@ run.jvmargs=-Xmx512m --module-path="C:/old/javafx-sdk/lib" --enable-native-acces
             $quotedPathFailure = $_.Exception.Message
         }
         $quotedPathModule = Join-Path $quotedPathProject 'quoted-sdk-path-project.iml'
+        $quotedControlsJar = Join-Path $quotedSdkPath 'javafx.controls.jar'
+        $expectedIntelliJUrl = 'jar://' +
+            ([System.Uri]::new([System.IO.Path]::GetFullPath($quotedControlsJar))).AbsoluteUri.Substring(8) +
+            '!/'
+        $quotedLibraryPath = Join-Path $quotedPathProject '.idea\libraries\JavaFX_Hotspot.xml'
         if ($quotedPathFailure -or
             -not (Test-Path -LiteralPath $quotedPathModule -PathType Leaf) -or
             (Get-Content -LiteralPath $quotedPathModule -Raw) -notmatch [regex]::Escape(
-                ('jar://' + $quotedSdkPath.Replace('\', '/') + '/javafx.controls.jar!/'))) {
-            throw "IntelliJ setup did not verify an SDK path containing an apostrophe: $quotedPathFailure"
+                $expectedIntelliJUrl) -or
+            -not (Test-Path -LiteralPath $quotedLibraryPath -PathType Leaf) -or
+            (Get-Content -LiteralPath $quotedLibraryPath -Raw) -notmatch [regex]::Escape(
+                $expectedIntelliJUrl)) {
+            throw "IntelliJ setup did not encode and verify a path containing reserved and Unicode characters: $quotedPathFailure"
         }
     } finally {
         $env:PATH_TO_FX = $sdkPath

@@ -103,6 +103,14 @@ exit /b 0
         throw 'A partial PATH JDK was not replaced by the unique complete JDK installation.'
     }
 
+    $env:PATH = $fakeJdkBin + ';' + $previousPath
+    $env:JAVA_HOME = $detectedJdkHome
+    $explicitJdk = Get-CurrentJdk
+    if ($explicitJdk.Java.Path -notlike "$detectedJdkBin*" -or
+        $explicitJdk.Javac.Path -notlike "$detectedJdkBin*") {
+        throw 'A valid JAVA_HOME did not take precedence over a different complete JDK earlier on PATH.'
+    }
+
     $secondJdkBin = Join-Path $fakeProgramFiles 'Java\jdk-17-test\bin'
     New-Item -ItemType Directory -Path $secondJdkBin -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $secondJdkBin 'java.cmd') -Value '@echo off' -Encoding ASCII
@@ -118,6 +126,22 @@ exit /b 0
     if ($multipleJdkError -notlike '*multiple JDKs were found*complete JDK could not be selected safely*Set JAVA_HOME*' -or
         $env:PATH -ne $partialJdkBin -or $env:JAVA_HOME) {
         throw "Ambiguous JDK discovery did not fail safely: $multipleJdkError"
+    }
+
+    $mixedJavaBin = Join-Path $fakeProgramFiles 'Java\java-only\bin'
+    New-Item -ItemType Directory -Path $mixedJavaBin -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $fakeJdkBin 'java.cmd') -Destination $mixedJavaBin
+    $env:ProgramFiles = $missingJdkBin
+    $env:PATH = $mixedJavaBin + ';' + $fakeJdkBin
+    $env:JAVA_HOME = $null
+    $mixedJdkError = $null
+    try {
+        Get-CurrentJdk | Out-Null
+    } catch {
+        $mixedJdkError = $_.Exception.Message
+    }
+    if ($mixedJdkError -notlike '*not from the same JDK bin folder*') {
+        throw "Different same-major JDK installations were not rejected: $mixedJdkError"
     }
 } finally {
     $env:PATH = $previousPath
@@ -360,13 +384,43 @@ try {
         $integrityJars[$jarName] = (Get-FileHash -LiteralPath (Join-Path $mismatchLib $jarName) -Algorithm SHA256).Hash
     }
     $integrityPath = Join-Path $mismatchRoot 'javafx-27.0.1.1-windows-x64\javafx-sdk-integrity.json'
-    [pscustomobject]@{ Version = '27.0.1.1'; Jars = $integrityJars } |
+    $integrityBin = Join-Path (Split-Path -Parent $mismatchLib) 'bin'
+    New-Item -ItemType Directory -Path $integrityBin -Force | Out-Null
+    $integrityNativeLibraries = [ordered]@{}
+    foreach ($libraryName in @('glass.dll', 'javafx_font.dll', 'javafx_iio.dll', 'prism_d3d.dll', 'prism_sw.dll')) {
+        $libraryPath = Join-Path $integrityBin $libraryName
+        Set-Content -LiteralPath $libraryPath -Value "verified $libraryName"
+        $integrityNativeLibraries[$libraryName] = (Get-FileHash -LiteralPath $libraryPath -Algorithm SHA256).Hash
+    }
+    [pscustomobject]@{
+        Version = '27.0.1.1'
+        Jars = $integrityJars
+        NativeLibraries = $integrityNativeLibraries
+    } |
         ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $integrityPath
     $integrityCheck = Test-JavaFxSdkJarIntegrityMetadata -SdkPath $mismatchLib `
-        -ExpectedVersion '27.0.1.1' -RequiredJars $requiredSdkJars
+        -ExpectedVersion '27.0.1.1' -RequiredJars $requiredSdkJars `
+        -RequiredNativeLibraries @('glass.dll', 'javafx_font.dll', 'javafx_iio.dll', 'prism_d3d.dll', 'prism_sw.dll')
     if (-not $integrityCheck.Matches) {
-        throw 'Matching integrity metadata should verify JARs whose embedded version is unavailable.'
+        throw 'Matching integrity metadata should verify JARs and DLLs whose embedded versions are unavailable.'
     }
+    Set-Content -LiteralPath (Join-Path $integrityBin 'glass.dll') -Value 'modified'
+    $integrityCheck = Test-JavaFxSdkJarIntegrityMetadata -SdkPath $mismatchLib `
+        -ExpectedVersion '27.0.1.1' -RequiredJars $requiredSdkJars `
+        -RequiredNativeLibraries @('glass.dll', 'javafx_font.dll', 'javafx_iio.dll', 'prism_d3d.dll', 'prism_sw.dll')
+    if ($integrityCheck.Matches -or
+        @($integrityCheck.Failures | Where-Object { $_ -like 'glass.dll hash does not match' }).Count -ne 1) {
+        throw 'Changed native DLL contents must invalidate SDK integrity metadata.'
+    }
+    try {
+        Get-JavaFxSdkJars -SdkPath $mismatchLib -ValidateNativeLibraries | Out-Null
+        throw 'Normal SDK selection must reject a native DLL that no longer matches recorded integrity.'
+    } catch {
+        if ($_.Exception.Message -notlike '*integrity metadata verification failed*glass.dll hash does not match*') {
+            throw
+        }
+    }
+    Set-Content -LiteralPath (Join-Path $integrityBin 'glass.dll') -Value 'verified glass.dll'
     New-TestJavaFxJar -Path (Join-Path $mismatchLib 'javafx.fxml.jar') -Version '25.0.5.1'
     $integrityCheck = Test-JavaFxSdkJarIntegrityMetadata -SdkPath $mismatchLib `
         -ExpectedVersion '27.0.1.1' -RequiredJars $requiredSdkJars

@@ -14,9 +14,14 @@ or another IDE terminal.
   October 2026. JDK 17 or newer is recommended for maintained JavaFX releases.
 - An internet connection for the initial installation and `javafxupdate`
 
-The installer checks that `java` and `javac` use the same JDK version, checks
-the JDK architecture, selects a compatible JavaFX release, and verifies the
-SDK's SHA-256 checksum against the checksum published by Gluon.
+The installer checks that `java` and `javac` come from the same JDK folder,
+checks the JDK version and architecture, selects a compatible JavaFX release,
+and verifies the SDK's SHA-256 checksum against the checksum published by
+Gluon. The generated local SDK integrity metadata also records the required
+JAR and native DLL hashes so later installs and command runs can detect
+accidental or unrecorded file changes. This local metadata is not a digital
+signature and does not protect against an attacker who can modify both the SDK
+files and the metadata.
 JavaFX Hotspot does not install a JDK. Before running the installer, verify
 that both JDK tools are available in the current PowerShell session:
 
@@ -212,8 +217,8 @@ if ($LASTEXITCODE -ne 0) { throw 'JavaFX Hotspot bootstrap installation failed.'
 Open a new PowerShell window (or refresh the current window's PATH using the
 command above), then verify with `Get-Command javafxupdate` before running it.
 
-The updater downloads the latest published `main` branch archive from this
-repository, checks the archive paths and required files, then runs the
+The updater downloads the latest versioned GitHub release and its signature,
+verifies the archive, checks its paths and required files, then runs the
 installer. It updates the installed commands and selects/installs the JavaFX
 SDK compatible with the active JDK. It does not update or replace Java, project
 files, or IDEs. An internet connection and a supported JDK are required.
@@ -273,8 +278,8 @@ By default, this configures JavaFX for the common Java IDEs:
 
 Existing unrelated project settings and library references are preserved.
 When updating VS Code settings that use JSONC comments or trailing commas,
-`javafxsetup` converts the file to standard JSON and warns that those comments
-and trailing commas are removed.
+`javafxsetup` normalizes formatting and trailing commas, retains comment text
+at the end of the file, and warns that it did so.
 The SDK paths are local to the current computer; run `javafxsetup` on each
 computer after installing JavaFX Hotspot. Run the command from a new terminal
 after installation; restart the IDE if it was open during installation.
@@ -387,25 +392,34 @@ declaration for you. You can also spell out the full name yourself:
 javafx example.MyApp
 ```
 
-### Set Java memory
+### JVM options
 
-Options such as `-Xmx` and `-Xms` are JVM options, so put them **before** the
-class name:
+Java Virtual Machine options go **before** the class name. JavaFX Hotspot
+forwards ordinary JVM options such as system properties, preview flags, and
+module opens:
 
 ```powershell
 javafx -Xmx512m MyApp
-javafx -Xms128m -Xmx1g MyApp
+javafx -Dmyapp.debug=true --enable-preview MyApp
+javafx --add-opens java.base/java.lang=ALL-UNNAMED MyApp
 ```
 
 | Option | Meaning | Example |
 |---|---|---|
 | `-Xms128m` | Start the Java heap at 128 MB. This is optional. | `javafx -Xms128m MyApp` |
 | `-Xmx512m` | Limit the Java heap to 512 MB. This is optional. | `javafx -Xmx512m MyApp` |
+| `-Dname=value` | Set a Java system property. | `javafx -Dmyapp.debug=true MyApp` |
+| `--enable-preview` | Enable preview language/runtime features. | `javafx --enable-preview MyApp` |
+| `--add-opens module/package=target` | Open a module package for reflection. | `javafx --add-opens java.base/java.lang=ALL-UNNAMED MyApp` |
 
 Use `k`, `m`, or `g` for kilobytes, megabytes, or gigabytes. Without these
 options, Java selects its own heap defaults. `-Xmx` limits only Java heap—not
 the whole process, JavaFX native memory, or graphics memory. A limit that is
-too small can cause `OutOfMemoryError`.
+too small can cause `OutOfMemoryError`. For JVM options that take a separate
+value, place the option and its value before the class name, for example
+`javafx --add-opens java.base/java.lang=ALL-UNNAMED MyApp`. JavaFX Hotspot
+manages the JavaFX module path and compiled-class path; options that replace
+those paths are rejected.
 
 ### Pass arguments to your app
 
@@ -448,6 +462,20 @@ memory. JavaFX Hotspot is a lightweight helper, not a full build tool:
 projects that use third-party libraries, annotation processors, a custom
 module descriptor, or more complex build steps may need Maven, Gradle, or their
 own IDE configuration.
+
+If JavaFX fails while opening a window, the issue can be specific to the
+computer's graphics driver, GPU, or Remote Desktop session rather than the
+installed SDK. Capture the complete console output first. As a diagnostic,
+try JavaFX software rendering:
+
+```powershell
+javafx -Dprism.order=sw MyApp
+```
+
+Software rendering can be slower and is not a universal fix. If it changes the
+failure, update the graphics driver and include the Java/JDK versions, graphics
+device, Windows version, Remote Desktop status, and full error output when
+reporting the issue.
 
 ## JDK compatibility
 
@@ -504,11 +532,33 @@ PATH. Each Windows user account must uninstall its own per-user installation.
 ## Security
 
 The installer downloads a version-pinned SDK and its SHA-256 checksum from
-Gluon's HTTPS download host. `javafxupdate` downloads the repository archive
-over HTTPS and validates its paths and required files before running the
-installer; the repository archive is not separately code-signed. Review
-`install.ps1` and the updater before running them. Do not pipe an unreviewed
-remote script directly into PowerShell.
+Gluon's HTTPS download host. `javafxupdate` downloads the latest versioned
+GitHub release archive and detached signature, verifies the archive using the
+public RSA key pinned in the updater, then checks archive paths and required
+files before running the installer. The release workflow requires the
+`FXHOTSPOT_RELEASE_SIGNING_KEY` secret in a protected GitHub environment named
+`release-signing`; configure required reviewers and restrict deployment to
+trusted release refs before adding the secret. The private key must never be
+committed or pasted into source files.
+
+On this development machine, the locally generated private key is stored
+outside the repository at
+`%LOCALAPPDATA%\JavaFXHotspotReleaseSigning\private-key.xml`. After creating
+the protected `release-signing` environment in repository settings, provision
+its secret from PowerShell with:
+
+```powershell
+Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'JavaFXHotspotReleaseSigning\private-key.xml') -Raw |
+  gh secret set --env release-signing FXHOTSPOT_RELEASE_SIGNING_KEY --repo Asit666/javafxhotspot
+```
+
+Keep a secure offline backup of the private key. Changing it requires updating
+the public key in a reviewed updater release before signing releases with the
+replacement key.
+Existing installations with an older updater should be updated once by
+downloading and reviewing the current signed release, then running its
+`install.ps1`; subsequent `javafxupdate` runs verify signatures. Do not pipe an
+unreviewed remote script directly into PowerShell.
 
 ## Development checks
 

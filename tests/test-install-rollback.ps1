@@ -10,6 +10,7 @@ $sourceBin = Join-Path $sourceSdk 'bin'
 $archivePath = Join-Path $testRoot 'mock-sdk.zip'
 $fakeJdkBin = Join-Path $testRoot 'jdk\bin'
 $previousPath = $env:PATH
+$previousJavaHome = $env:JAVA_HOME
 $previousPathToFx = $env:PATH_TO_FX
 $previousLocalAppData = $env:LOCALAPPDATA
 $previousOs = $env:OS
@@ -95,6 +96,7 @@ exit /b 0
 
     $env:OS = 'Windows_NT'
     $env:PATH = $fakeJdkBin + ';' + $previousPath
+    $env:JAVA_HOME = Split-Path -Parent $fakeJdkBin
     [Environment]::SetEnvironmentVariable('PATH_TO_FX', $null, 'User')
 
     # A first-time install must remove a newly installed SDK if later publication fails.
@@ -130,6 +132,22 @@ exit /b 0
         Set-Content -LiteralPath (Join-Path $sdkBin $libraryName) -Value 'test'
     }
     Set-Content -LiteralPath (Join-Path $sdkRoot 'javafx-version.txt') -Value '27.0.1.1' -NoNewline
+    $existingSdkJars = [ordered]@{}
+    foreach ($jarName in @('javafx.base.jar', 'javafx.graphics.jar', 'javafx.controls.jar', 'javafx.fxml.jar')) {
+        $existingSdkJars[$jarName] = (Get-FileHash -LiteralPath (Join-Path $sdkLib $jarName) -Algorithm SHA256).Hash
+    }
+    $existingSdkNativeLibraries = [ordered]@{}
+    foreach ($libraryName in @('glass.dll', 'javafx_font.dll', 'javafx_iio.dll', 'prism_d3d.dll', 'prism_sw.dll')) {
+        $existingSdkNativeLibraries[$libraryName] = (
+            Get-FileHash -LiteralPath (Join-Path $sdkBin $libraryName) -Algorithm SHA256
+        ).Hash
+    }
+    [pscustomobject]@{
+        Version = '27.0.1.1'
+        Jars = $existingSdkJars
+        NativeLibraries = $existingSdkNativeLibraries
+    } | ConvertTo-Json -Depth 4 |
+        Set-Content -LiteralPath (Join-Path $sdkRoot 'javafx-sdk-integrity.json')
     $oldCommand = Join-Path $commandBin 'javafxc.cmd'
     Set-Content -LiteralPath $oldCommand -Value 'old launcher'
     $global:mockMoveMode = 'fail-restoration'
@@ -166,6 +184,7 @@ exit /b 0
     Remove-JavaFxInstallerTestMocks
     Remove-Variable mockSdkArchive, mockSdkHash, mockMoveMode, mockInstallRoot -Scope Global -ErrorAction SilentlyContinue
     $env:PATH = $previousPath
+    $env:JAVA_HOME = $previousJavaHome
     $env:PATH_TO_FX = $previousPathToFx
     $env:LOCALAPPDATA = $previousLocalAppData
     $env:OS = $previousOs

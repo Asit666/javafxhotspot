@@ -8,16 +8,48 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\scripts\common.ps1')
 
 if (-not $CommandArguments -or $CommandArguments.Count -eq 0) {
-    throw 'Usage: javafx [-Xmx<size>] ClassName [application arguments]'
+    throw 'Usage: javafx [JVM options] ClassName [application arguments]'
 }
 
 $sdk = Get-RequiredJavaFxPath
 
 $vmOptions = [System.Collections.Generic.List[string]]::new()
 $programArguments = [System.Collections.Generic.List[string]]::new()
+$optionsRequiringValue = @(
+    '--add-opens',
+    '--add-exports',
+    '--add-reads',
+    '--limit-modules',
+    '--add-modules',
+    '--module-path',
+    '--upgrade-module-path',
+    '--class-path',
+    '--source-path',
+    '--patch-module',
+    '--enable-native-access',
+    '-cp',
+    '-classpath',
+    '-p'
+)
+$managedOptions = @('--module-path', '--upgrade-module-path', '--class-path', '-cp', '-classpath', '-p')
 $className = $null
-foreach ($argument in $CommandArguments) {
-    if (-not $className -and $argument -match '^-Xm([sx])(.+)$') {
+for ($argumentIndex = 0; $argumentIndex -lt $CommandArguments.Count; $argumentIndex++) {
+    $argument = $CommandArguments[$argumentIndex]
+    if ($className) {
+        $programArguments.Add($argument)
+        continue
+    }
+
+    if ($argument -eq '--') {
+        $argumentIndex++
+        if ($argumentIndex -ge $CommandArguments.Count) {
+            throw 'Missing main class after --.'
+        }
+        $className = $CommandArguments[$argumentIndex]
+        continue
+    }
+
+    if ($argument -match '^-Xm([sx])(.+)$') {
         if ($argument -notmatch '^-Xm[sx][1-9]\d*[kKmMgG]?$') {
             throw "Invalid JVM memory option '$argument'. Use a positive size such as -Xmx512m."
         }
@@ -29,15 +61,27 @@ foreach ($argument in $CommandArguments) {
         continue
     }
 
-    if (-not $className) {
-        $className = $argument
-    } else {
-        $programArguments.Add($argument)
+    if ($argument.StartsWith('-')) {
+        if ($managedOptions -contains $argument -or
+            $argument -match '^(--module-path|--upgrade-module-path|--class-path)=') {
+            throw "JVM option '$argument' conflicts with JavaFX Hotspot's managed JavaFX module path or application class path."
+        }
+        $vmOptions.Add($argument)
+        if ($optionsRequiringValue -contains $argument) {
+            $argumentIndex++
+            if ($argumentIndex -ge $CommandArguments.Count) {
+                throw "JVM option '$argument' requires a value."
+            }
+            $vmOptions.Add($CommandArguments[$argumentIndex])
+        }
+        continue
     }
+
+    $className = $argument
 }
 
 if (-not $className) {
-    throw 'Missing main class. Usage: javafx [-Xmx<size>] ClassName [application arguments]'
+    throw 'Missing main class. Usage: javafx [JVM options] ClassName [application arguments]'
 }
 
 $mainClass = $className
